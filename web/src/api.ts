@@ -26,6 +26,7 @@ export type GraphRelation = {
   src: string;
   src_corp_code: string | null;   // 회사 페이지가 있는 회사일 때만
   rel: string;
+  rel_label: string;              // 관계 종류의 화면 이름(출자·임원·옛 이름). 서버가 정한다
   dst: string;
   dst_corp_code: string | null;
   value: string;
@@ -55,6 +56,8 @@ export type AskResponse = {
 };
 
 export type Health = {
+  status: "ok" | "degraded" | string;   // 종합 판정. 화면은 이것과 problems만 본다
+  problems: string[];                   // 머리띠에 그대로 보여 줄 문제 문구 (예: "Neo4j 연결 실패: ...")
   retriever: string;
   embedder: string | null;
   duckdb: string;
@@ -120,7 +123,7 @@ export function splitCitations(text: string): Array<{ text: string } | { cite: n
 
 // ----- 변화 리포트 (/changes, src/reports/changes.py · 0012) -----
 
-export type Change = { kind: string; kind_label: string; subject: string; before: string; after: string; note: string };
+export type Change = { kind: string; kind_label: string; direction: "new" | "gone" | "changed" | string; subject: string; before: string; after: string; note: string };
 
 export type ReportChanges = {
   rcept_no: string;
@@ -138,7 +141,7 @@ export type ChangesResponse = {
   since: string;
   until: string;
   pct_threshold: number;
-  summary: { reports: number; reports_with_changes: number; changes: number; by_kind: Record<string, number> };
+  summary: { reports: number; reports_with_changes: number; changes: number; by_kind: Record<string, number>; kind_labels: Record<string, string> };
   reports: ReportChanges[];
 };
 
@@ -250,6 +253,7 @@ export type ConcurrentPosition = Ref & {
   appointed_on: string | null;
   appointed_raw: string | null;
   person_method: string;       // holding_executive(지주 임원 표의 사람과 이음) / not_found / ambiguous
+  person_method_label: string; // 그 화면 이름. 서버가 정한다
   holding_corp_name: string;
 };
 

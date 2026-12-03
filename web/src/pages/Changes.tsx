@@ -2,9 +2,12 @@
 // 참고한 꼴: 공시 비교 도구들(BamSEC·SECSift)의 "바뀐 것만 남기고 나머지는 흐리게(blackline)", 변화마다 접수번호·기준일 꼬리표.
 // 숫자는 공시 그대로이고, 지분율 변화는 API가 정한 문턱(pct_threshold)을 넘은 것만 온다.
 // 두 보기: "관계"(임원·주주·출자 표의 변화, /changes)와 "문장"(전년 같은 보고서와 위험·회계정책·경영진단 절의 문장 비교, /changes/text — 0012 결정 4).
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ApiError, API_URL, changes, corps, textChanges, type ChangesResponse, type Corp, type ReportChanges, type SectionDiff, type TextChanges, type TextChangesResponse } from "../api";
+import { changes, textChanges, type ChangesResponse, type ReportChanges, type SectionDiff, type TextChanges, type TextChangesResponse } from "../api";
+import CorpSelect from "../components/CorpSelect";
+import { useApi } from "../hooks/useApi";
+import { useCorps } from "../hooks/useCorps";
 import s from "./changes.module.css";
 
 const DAY = 86_400_000;
@@ -27,32 +30,17 @@ export default function Changes() {
   const corp = params.get("corp") ?? "";
   const view = params.get("view") === "text" ? "text" : "relations";
 
-  const [corpList, setCorpList] = useState<Corp[]>([]);
+  const { groups } = useCorps();
 
-  useEffect(() => {
-    const c = new AbortController();
-    corps(c.signal).then(setCorpList).catch(() => setCorpList([]));
-    return () => c.abort();
-  }, []);
-
-  // 조건(기간·회사)이 바뀔 때마다 다시 받는다. 받는 중에는 이전 결과를 흐리게 둔다 (loading은 "지금 요청 중인 조건"으로 판단)
-  const key = `${view}|${since}|${until}|${corp}`;
-  type Loaded = { key: string; data: ChangesResponse | null; text: TextChangesResponse | null; error: string | null };
-  const [loaded, setLoaded] = useState<Loaded>({ key: "", data: null, text: null, error: null });
-  useEffect(() => {
-    const c = new AbortController();
-    const fail = (e: unknown) => {
-      if (c.signal.aborted) return;
-      setLoaded({ key, data: null, text: null, error: e instanceof ApiError ? `${e.message} (${e.status})` : `API에 닿지 못했습니다. ${API_URL}에 서버가 떠 있는지 확인하세요.` });
-    };
-    if (view === "text") textChanges(since, until, corp ? [corp] : [], c.signal).then((t) => setLoaded({ key, data: null, text: t, error: null })).catch(fail);
-    else changes(since, until, corp ? [corp] : [], c.signal).then((d) => setLoaded({ key, data: d, text: null, error: null })).catch(fail);
-    return () => c.abort();
-  }, [view, since, until, corp, key]);
-  const loading = loaded.key !== key;
-  const data = loaded.data;
-  const text = loaded.text;
-  const error = loaded.key === key ? loaded.error : null;
+  // 조건(기간·회사·보기)이 바뀔 때마다 다시 받는다. 받는 중에는 이전 결과를 흐리게 둔다(keepPrevious). 두 보기 중 하나만 들어 있다
+  type Loaded = { data: ChangesResponse; text?: undefined } | { text: TextChangesResponse; data?: undefined };
+  const { data: loaded, loading, error } = useApi<Loaded>(
+    (signal) => view === "text"
+      ? textChanges(since, until, corp ? [corp] : [], signal).then((text) => ({ text }))
+      : changes(since, until, corp ? [corp] : [], signal).then((data) => ({ data })),
+    `${view}|${since}|${until}|${corp}`, { keepPrevious: true });
+  const data = loaded?.data ?? null;
+  const text = loaded?.text ?? null;
 
   function set(next: Record<string, string>) {
     const p = new URLSearchParams(params);
@@ -62,12 +50,6 @@ export default function Changes() {
     }
     setParams(p, { replace: true });
   }
-
-  // 지주 먼저, 그 아래 자회사 — API 순서(role DESC, 이름순)를 지주별로 묶는다
-  const grouped = useMemo(() => {
-    const holdings = corpList.filter((c) => c.role === "holding");
-    return holdings.map((h) => ({ holding: h, subs: corpList.filter((c) => c.parent_corp_code === h.corp_code) }));
-  }, [corpList]);
 
   const withChanges = data?.reports.filter((r) => r.changes.length > 0) ?? [];
   const without = data?.reports.filter((r) => r.changes.length === 0) ?? [];
@@ -93,15 +75,7 @@ export default function Changes() {
         </div>
         <div className="field">
           <label htmlFor="corp">회사</label>
-          <select id="corp" value={corp} onChange={(e) => set({ corp: e.target.value })}>
-            <option value="">모든 회사</option>
-            {grouped.map(({ holding, subs }) => (
-              <optgroup key={holding.corp_code} label={holding.corp_name}>
-                <option value={holding.corp_code}>{holding.corp_name}</option>
-                {subs.map((c) => <option key={c.corp_code} value={c.corp_code}>{c.corp_name}</option>)}
-              </optgroup>
-            ))}
-          </select>
+          <CorpSelect id="corp" value={corp} emptyLabel="모든 회사" groups={groups} onChange={(v) => set({ corp: v })} />
         </div>
       </div>
 
@@ -126,7 +100,7 @@ export default function Changes() {
                 <h3>변화 <span className="panelCount">{data.summary.changes}</span></h3>
                 <p className="panelNote">
                   보고서 {data.summary.reports_with_changes}/{data.summary.reports}개에서
-                  {Object.entries(data.summary.by_kind).map(([k, n]) => <span key={k} className={s.kind}><span className="chip chipQuiet">{kindLabel(data, k)}</span> {n}</span>)}
+                  {Object.entries(data.summary.by_kind).map(([k, n]) => <span key={k} className={s.kind}><span className="chip chipQuiet">{data.summary.kind_labels[k] ?? k}</span> {n}</span>)}
                 </p>
               </div>
               <div className={s.reports}>
@@ -258,11 +232,6 @@ function SectionTable({ d }: { d: SectionDiff }) {
   );
 }
 
-function kindLabel(data: ChangesResponse, kind: string): string {
-  for (const r of data.reports) for (const c of r.changes) if (c.kind === kind) return c.kind_label;
-  return kind;
-}
-
 function Report({ r, open }: { r: ReportChanges; open: boolean }) {
   // 보고서마다 한 줄(회사·보고서·접수일·변화 종류별 건수)만 보이고, 누르면 표가 펼쳐진다 — 보고서 28개를 다 펼치면 한 화면에 안 들어간다
   const counts = new Map<string, number>();
@@ -290,7 +259,7 @@ function Report({ r, open }: { r: ReportChanges; open: boolean }) {
             </thead>
             <tbody>
               {r.changes.map((c, i) => (
-                <tr key={i} className={c.kind.endsWith("_gone") ? s.gone : c.kind.endsWith("_new") ? s.added : undefined}>
+                <tr key={i} className={c.direction === "gone" ? s.gone : c.direction === "new" ? s.added : undefined}>
                   <td className="dim">{c.kind_label}</td>
                   <td className="strong">{c.subject}</td>
                   <td className={s.before}>{c.before || "—"}</td>

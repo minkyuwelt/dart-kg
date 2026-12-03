@@ -3,7 +3,11 @@
 // 화면은 API 응답을 그대로 보여 준다. 답의 [n]과 오른쪽 근거 n이 같은 번호이고, 인용된 근거만 형광펜을 칠한다.
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ApiError, API_URL, ask, corps, health, splitCitations, type AskResponse, type Corp } from "../api";
+import { ask, health, splitCitations, type AskResponse } from "../api";
+import DateChip from "../components/DateChip";
+import GroupMap from "../components/GroupMap";
+import { errorText } from "../hooks/useApi";
+import { useCorps } from "../hooks/useCorps";
 import { loadKey, saveKey } from "../key";
 import { addToHistory, loadHistory, saveHistory, type Asked } from "../history";
 import s from "./ask.module.css";
@@ -16,9 +20,6 @@ const EXAMPLES = [
   "2025년 12월 31일 기준 4대 금융지주 중 두 곳 이상에서 동시에 사외이사인 사람이 있는가?",
   "케이비국민카드의 2025년 중 주요 연혁은 무엇인가?",
 ];
-
-// 그래프 관계 종류(0011 결정 2)의 화면 이름. 모르는 종류는 코드 그대로 보여 준다
-const REL_LABEL: Record<string, string> = { OWNS: "출자", HOLDS_POSITION: "임원", FORMERLY: "옛 이름", FILED: "제출" };
 
 // 질문 페이지 아래에는 최근 몇 개만. 전부는 이력 페이지(/history)
 const RECENT = 5;
@@ -54,12 +55,7 @@ export default function Ask() {
   const [history, setHistory] = useState<Asked[]>(() => loadHistory());
   useEffect(() => { saveHistory(history); }, [history]);
   // 시작 화면의 지주 지도용 회사 목록
-  const [corpList, setCorpList] = useState<Corp[]>([]);
-  useEffect(() => {
-    const c = new AbortController();
-    corps(c.signal).then(setCorpList).catch(() => setCorpList([]));
-    return () => c.abort();
-  }, []);
+  const { groups } = useCorps();
 
   async function submit(q: string) {
     const text = q.trim();
@@ -77,7 +73,7 @@ export default function Ask() {
     } catch (e) {
       if (c.signal.aborted) return;
       setResult(null);
-      setError(e instanceof ApiError ? `${e.message} (${e.status})` : `API에 닿지 못했습니다. ${API_URL}에 서버가 떠 있는지 확인하세요.`);
+      setError(errorText(e));
     } finally {
       if (!c.signal.aborted) setLoading(false);
     }
@@ -135,7 +131,9 @@ export default function Ask() {
         </div>
       </form>
 
-      {!result && !loading && !error && corpList.length > 0 && <GroupMap corpList={corpList} />}
+      {!result && !loading && !error && groups.length > 0 && (
+        <section className={`panel ${s.map}`} aria-label="회사 지도"><GroupMap groups={groups} variant="map" /></section>
+      )}
 
       {!result && !loading && !error && (
         <div className={s.lists}>
@@ -219,9 +217,9 @@ export default function Ask() {
                       <tbody>
                         {graph.relations.map((r, i) => (
                           <tr key={i}>
-                            <td className="strong nowrap"><CorpName name={r.src} code={r.src_corp_code} /></td><td className="dim nowrap">{REL_LABEL[r.rel] ?? r.rel}</td><td className="nowrap"><CorpName name={r.dst} code={r.dst_corp_code} /></td><td className="nowrap">{r.value}</td>
+                            <td className="strong nowrap"><CorpName name={r.src} code={r.src_corp_code} /></td><td className="dim nowrap">{r.rel_label}</td><td className="nowrap"><CorpName name={r.dst} code={r.dst_corp_code} /></td><td className="nowrap">{r.value}</td>
                             <td className="dim"><span className="nowrap">{r.valid_from ?? ""}{r.valid_from ? " ~" : ""}</span>{r.valid_to ? <> <span className="nowrap">{r.valid_to}</span></> : null}</td>
-                            <td>{r.url && r.source_rcept_no ? <a className="chip chipQuiet" href={r.url} target="_blank" rel="noreferrer" title={`접수번호 ${r.source_rcept_no}`}>{fmtDate(r.source_rcept_no)}</a> : ""}</td>
+                            <td>{r.url && r.source_rcept_no ? <DateChip rceptNo={r.source_rcept_no} url={r.url} /> : ""}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -272,33 +270,7 @@ export default function Ask() {
   );
 }
 
-// 시작 화면: 4대 지주와 자회사 59곳. 지주 한 칸에 자회사 칩, 누르면 회사 페이지. "이 도구가 아는 회사"가 첫 화면에 보인다
-function GroupMap({ corpList }: { corpList: Corp[] }) {
-  const holdings = corpList.filter((c) => c.role === "holding");
-  return (
-    <section className={`panel ${s.map}`} aria-label="회사 지도">
-      {holdings.map((h) => {
-        const subs = corpList.filter((c) => c.parent_corp_code === h.corp_code);
-        return (
-          <div key={h.corp_code} className={s.group}>
-            <Link to={`/corps/${h.corp_code}`} className={s.groupName}>{h.corp_name}<span className={s.groupN}>{subs.length}</span></Link>
-            <div className={s.groupSubs}>
-              {subs.map((c) => <Link key={c.corp_code} to={`/corps/${c.corp_code}`}>{c.corp_name}</Link>)}
-            </div>
-          </div>
-        );
-      })}
-    </section>
-  );
-}
-
 // 관계표의 회사 이름: 회사 페이지가 있으면 링크
 function CorpName({ name, code }: { name: string; code: string | null }) {
   return code ? <Link to={`/corps/${code}`}>{name}</Link> : <>{name}</>;
-}
-
-// 접수번호 앞 8자리 = 접수일
-function fmtDate(rcept: string): string {
-  const d = rcept.slice(0, 8);
-  return `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6, 8)}`;
 }

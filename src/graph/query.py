@@ -110,6 +110,9 @@ def execute(driver, plan: Plan, database: str = "neo4j") -> list[StepResult]:
 
 # ---------------------------------------------------------------- 관계 표 (사실)
 
+# 관계 종류(0011 결정 2)의 화면 이름. 모르는 종류는 코드 그대로
+REL_LABELS = {"OWNS": "출자", "HOLDS_POSITION": "임원", "FORMERLY": "옛 이름", "FILED": "제출"}
+
 def _value(rel: dict) -> str:
     t = rel.get("type")
     if t == "OWNS":

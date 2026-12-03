@@ -49,6 +49,15 @@ CHANGE_KINDS = {
 }
 
 
+def change_direction(kind: str) -> str:
+    """변화의 방향: 생김(new)·사라짐(gone)·값이 바뀜(changed). 화면이 줄 색을 고르는 데 쓰고, 종류 이름의 접미어를 화면이 다시 읽지 않게 한다 (코드 리뷰 A3)."""
+    if kind.endswith("_new"):
+        return "new"
+    if kind.endswith("_gone"):
+        return "gone"
+    return "changed"
+
+
 @dataclass
 class Change:
     kind: str

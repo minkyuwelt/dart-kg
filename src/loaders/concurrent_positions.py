@@ -140,6 +140,14 @@ def holding_reports(con: duckdb.DuckDBPyConnection) -> list[dict]:
              "tables": json.loads(r[4]) if isinstance(r[4], str) else r[4]} for r in rows]
 
 
+# person_method 값의 화면 이름. 값은 link_person이 정하고 이름은 여기 한곳에 (코드 리뷰 A3)
+PERSON_METHOD_LABELS = {
+    "holding_executive": "지주 임원 표와 같은 사람",
+    "not_found": "지주 임원 표에 없음",
+    "ambiguous": "같은 이름이 여럿이라 잇지 않음",
+}
+
+
 def link_person(con: duckdb.DuckDBPyConnection, holding: str, nm: str, stlm_dt: date) -> tuple[str | None, str]:
     """같은 지주 임원 표에서 그 기준일에 유효한 같은 이름. 1명 → person_id, 0명 → not_found, 여럿 → ambiguous (추측하지 않음, 0006)."""
     ids = [r[0] for r in con.execute(

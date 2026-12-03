@@ -1,15 +1,21 @@
 // 회사 페이지 (0013 세 번째 페이지). 회사 하나를 고르면 기준일의 임원·최대주주·출자·겸직 표 자리와 지분 추이를 한 장으로.
 // API(/corps/{corp_code})가 한 번에 주는 것을 그대로 표로 보여 준다. 화면이 하는 것은 숫자 표기(원 → 억 원)와 "분기 행 접기"뿐.
 // 돕는 질문(usecases 2절): 1 그 시점 대표·최대주주, 6 이 자회사의 지분율·장부가액이 해마다 어떻게 변했나, 3 겸직.
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ApiError, API_URL, corpPage, corps, type Corp, type CorpPage, type Ref } from "../api";
+import { corpPage, type ConcurrentPosition, type CorpPage, type Executive, type Investment, type Ref, type Shareholder, type StakePoint } from "../api";
+import CorpSelect from "../components/CorpSelect";
+import DateChip from "../components/DateChip";
+import GroupMap from "../components/GroupMap";
+import { useApi } from "../hooks/useApi";
+import { useCorps } from "../hooks/useCorps";
 import s from "./corp.module.css";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
 // 머리 판의 바로가기 순서 = 아래 표 순서. 표가 길어도 어디에 무엇이 몇 건인지 머리에서 먼저 보인다
 const SECTIONS = [["stakes", "지분 추이"], ["shareholders", "최대주주"], ["executives", "임원"], ["concurrent_positions", "겸직 표 자리"], ["investments", "출자"]] as const;
+type SectionId = (typeof SECTIONS)[number][0];
 // 표 한 판에 처음 보이는 줄 수. 넘치면 "모두 보기"
 const ROWS = 8;
 
@@ -31,34 +37,9 @@ export default function CorpPageView() {
   const navigate = useNavigate();
   const asOf = params.get("as_of") ?? today();
 
-  const [corpList, setCorpList] = useState<Corp[]>([]);
-  useEffect(() => {
-    const c = new AbortController();
-    corps(c.signal).then(setCorpList).catch(() => setCorpList([]));
-    return () => c.abort();
-  }, []);
-
-  const key = `${corpCode}|${asOf}`;
-  const [loaded, setLoaded] = useState<{ key: string; data: CorpPage | null; error: string | null }>({ key: "", data: null, error: null });
-  useEffect(() => {
-    if (!corpCode) return;
-    const c = new AbortController();
-    corpPage(corpCode, asOf, c.signal)
-      .then((d) => setLoaded({ key, data: d, error: null }))
-      .catch((e) => {
-        if (c.signal.aborted) return;
-        setLoaded({ key, data: null, error: e instanceof ApiError ? `${e.message} (${e.status})` : `API에 닿지 못했습니다. ${API_URL}에 서버가 떠 있는지 확인하세요.` });
-      });
-    return () => c.abort();
-  }, [corpCode, asOf, key]);
-  const loading = Boolean(corpCode) && loaded.key !== key;
-  const data = loaded.key === key ? loaded.data : null;
-  const error = loaded.key === key ? loaded.error : null;
-
-  const grouped = useMemo(() => {
-    const holdings = corpList.filter((c) => c.role === "holding");
-    return holdings.map((h) => ({ holding: h, subs: corpList.filter((c) => c.parent_corp_code === h.corp_code) }));
-  }, [corpList]);
+  const { corps: corpList, groups } = useCorps();
+  // 회사·기준일이 바뀌면 다시 받는다. 다른 회사의 표가 남아 보이지 않게 받는 동안은 비운다(keepPrevious 없음)
+  const { data, loading, error } = useApi(corpCode ? (signal) => corpPage(corpCode, asOf, signal) : null, `${corpCode}|${asOf}`);
 
   function go(next: string) {
     navigate(`/corps/${next}${asOf !== today() ? `?as_of=${asOf}` : ""}`);
@@ -75,15 +56,7 @@ export default function CorpPageView() {
       <div className={s.toolbar}>
         <div className="field">
           <label htmlFor="corp">회사</label>
-          <select id="corp" value={corpCode} onChange={(e) => go(e.target.value)}>
-            <option value="">고르세요</option>
-            {grouped.map(({ holding, subs }) => (
-              <optgroup key={holding.corp_code} label={holding.corp_name}>
-                <option value={holding.corp_code}>{holding.corp_name}</option>
-                {subs.map((c) => <option key={c.corp_code} value={c.corp_code}>{c.corp_name}</option>)}
-              </optgroup>
-            ))}
-          </select>
+          <CorpSelect id="corp" value={corpCode} emptyLabel="고르세요" groups={groups} onChange={go} />
         </div>
         <div className="field">
           <label htmlFor="as_of">기준일</label>
@@ -94,14 +67,7 @@ export default function CorpPageView() {
       {!corpCode && corpList.length > 0 && (
         <section className="panel" aria-label="회사 고르기">
           <div className="panelHead"><h3>회사 <span className="panelCount">{corpList.length}</span></h3></div>
-          <div className={s.pick}>
-            {grouped.map(({ holding, subs }) => (
-              <div key={holding.corp_code} className={s.pickGroup}>
-                <Link to={`/corps/${holding.corp_code}`} className={s.pickHolding}>{holding.corp_name}</Link>
-                <div className={s.pickSubs}>{subs.map((c) => <Link key={c.corp_code} to={`/corps/${c.corp_code}`}>{c.corp_name}</Link>)}</div>
-              </div>
-            ))}
-          </div>
+          <GroupMap groups={groups} variant="list" />
         </section>
       )}
       {!corpCode && corpList.length === 0 && <p className="muted">회사 목록을 불러오지 못했습니다. API 서버가 떠 있는지 확인하세요.</p>}
@@ -121,7 +87,9 @@ function Body({ data }: { data: CorpPage }) {
   const [quarters, setQuarters] = useState(false);
   const yearEnd = data.stake_history.filter((h) => h.stlm_dt.endsWith("-12-31"));
   const stakes = quarters || yearEnd.length === 0 ? data.stake_history : yearEnd;
-  const maxBook = Math.max(0, ...stakes.map((h) => h.book_value ?? 0));
+  // 머리 판 바로가기의 건수. 지분 추이만 접힌 행 수(화면이 고른 것)이고 나머지는 응답 그대로
+  const counts: Record<SectionId, number> = { stakes: stakes.length, shareholders: data.shareholders.length, executives: data.executives.length,
+                                              concurrent_positions: data.concurrent_positions.length, investments: data.investments.length };
 
   return (
     <div>
@@ -144,90 +112,120 @@ function Body({ data }: { data: CorpPage }) {
         </dl>
         <Structure data={data} />
         <nav className={s.jump} aria-label="이 페이지의 표">
-          {SECTIONS.map(([id, label]) => {
-            const n = id === "stakes" ? stakes.length : data[id].length;
-            return <a key={id} href={`#${id}`} className={n === 0 ? s.jumpOff : s.jumpOn}>{label} <b>{n}</b></a>;
-          })}
+          {SECTIONS.map(([id, label]) => (
+            <a key={id} href={`#${id}`} className={counts[id] === 0 ? s.jumpOff : s.jumpOn}>{label} <b>{counts[id]}</b></a>
+          ))}
         </nav>
         {noOwnTable && <p className={s.headNote}>임원·최대주주 표를 내지 않는 회사입니다. 지주 겸직 표의 자리만 있습니다.</p>}
       </header>
 
-      <Section id="stakes" title="지분 추이" rows={stakes} empty="출자 표에 이 회사가 없습니다."
-               tools={yearEnd.length > 0 && yearEnd.length < data.stake_history.length && (
-                 <button type="button" className={`btnQuiet ${quarters ? "btnQuietOn" : ""}`} onClick={() => setQuarters((q) => !q)} aria-pressed={quarters}>
-                   분기 포함 {data.stake_history.length}건
-                 </button>
-               )}
-               head={<tr><th>기준일</th><th>출자한 회사</th><th>주식 종류</th><th className="num">주식 수</th><th className="num">지분율</th><th className="num">장부가액</th><th>근거</th></tr>}
-               row={(h, i) => (
-            <tr key={i}>
-                <td className="strong nowrap">{h.stlm_dt}</td>
-                <td><Link to={`/corps/${h.investor_corp_code}`}>{h.investor_corp_name}</Link></td>
-                <td className="dim">{h.share_class ?? "—"}</td>
-                <td className="num">{num(h.shares)}</td>
-                <td className="num">{pct(h.pct)}</td>
-                <td className="num"><Bar v={h.book_value} max={maxBook}>{won(h.book_value)}</Bar></td>
-                <td><Src r={h} /></td>
-              </tr>
-          )} />
-
-      <Section id="shareholders" title="최대주주와 특수관계인" rows={data.shareholders} empty="이 날짜에 유효한 최대주주 표가 없습니다."
-               head={<tr><th>이름</th><th>관계</th><th>주식 종류</th><th className="num">주식 수</th><th className="num">지분율</th><th>근거</th></tr>}
-               row={(h, i) => (
-            <tr key={i}>
-                <td className="strong">{h.holder_corp_code ? <Link to={`/corps/${h.holder_corp_code}`}>{h.nm}</Link> : h.nm}</td>
-                <td className="dim">{h.relate ?? "—"}</td>
-                <td className="dim">{h.stock_knd ?? "—"}</td>
-                <td className="num">{num(h.shares)}</td>
-                <td className="num">{pct(h.pct)}</td>
-                <td><Src r={h} /></td>
-              </tr>
-          )} />
-
-      <Section id="executives" title="임원" rows={data.executives}
-               empty={noOwnTable ? "임원 표가 없습니다. 아래 겸직 표 자리를 보세요." : "이 날짜에 유효한 임원 표가 없습니다."}
-               head={<tr><th>이름</th><th>등기구분</th><th>직위</th><th>상근</th><th>담당</th><th>재임 시작</th><th>근거</th></tr>}
-               row={(e, i) => (
-            <tr key={i}>
-                <td className="strong nowrap">{e.nm}</td>
-                <td>{e.rgist_exctv_at ? <span className={e.rgist_exctv_at === "사외이사" ? "chip" : "chip chipQuiet"}>{e.rgist_exctv_at}</span> : "—"}</td>
-                <td>{e.ofcps ?? "—"}</td>
-                <td className="dim">{e.fte_at ?? "—"}</td>
-                <td className="dim">{e.chrg_job ?? "—"}</td>
-                <td className="dim nowrap">{e.tenure_start_on ?? "—"}</td>
-                <td><Src r={e} /></td>
-              </tr>
-          )} />
-
-      <Section id="concurrent_positions" title="지주 겸직 표의 자리" rows={data.concurrent_positions} empty="지주 겸직 표에 이 회사 자리가 없습니다."
-               note="지주 사업보고서의 계열회사 임원 겸직 현황 표에서."
-               head={<tr><th>이름</th><th>직책</th><th>상근</th><th>선임</th><th>지주</th><th>사람 연결</th><th>근거</th></tr>}
-               row={(c, i) => (
-            <tr key={i}>
-                <td className="strong nowrap">{c.nm}</td>
-                <td>{c.ofcps ?? "—"}</td>
-                <td className="dim">{c.fte_at ?? "—"}</td>
-                <td className="dim nowrap">{c.appointed_on ?? c.appointed_raw ?? "—"}</td>
-                <td className="dim">{c.holding_corp_name}</td>
-                <td className="dim">{c.person_method === "holding_executive" ? "지주 임원 표와 같은 사람" : c.person_method === "ambiguous" ? "같은 이름이 여럿이라 잇지 않음" : "지주 임원 표에 없음"}</td>
-                <td><Src r={c} /></td>
-              </tr>
-          )} />
-
-      <Section id="investments" title="타법인 출자" rows={data.investments} empty="이 날짜에 유효한 출자 표가 없습니다."
-               head={<tr><th>출자 대상</th><th>목적</th><th>최초 취득</th><th className="num">주식 수</th><th className="num">지분율</th><th className="num">장부가액</th><th>근거</th></tr>}
-               row={(v, i) => (
-            <tr key={i}>
-                <td className="strong">{v.investee_corp_code ? <Link to={`/corps/${v.investee_corp_code}`}>{v.investee_name}</Link> : v.investee_name}</td>
-                <td className="dim">{v.invstmnt_purps ?? "—"}</td>
-                <td className="dim nowrap">{v.frst_acqs_de ?? "—"}</td>
-                <td className="num">{num(v.shares)}</td>
-                <td className="num">{pct(v.pct)}</td>
-                <td className="num">{won(v.book_value)}</td>
-                <td><Src r={v} /></td>
-              </tr>
-          )} />
+      <StakesTable data={data} stakes={stakes} yearEnd={yearEnd.length} quarters={quarters} onQuarters={() => setQuarters((q) => !q)} />
+      <ShareholdersTable rows={data.shareholders} />
+      <ExecutivesTable rows={data.executives} noOwnTable={noOwnTable} />
+      <ConcurrentTable rows={data.concurrent_positions} />
+      <InvestmentsTable rows={data.investments} />
     </div>
+  );
+}
+
+// ----- 표 다섯. 하나가 표 하나이고, 열 순서·빈 문구·보조 단추를 각자 가진다 -----
+
+function StakesTable({ data, stakes, yearEnd, quarters, onQuarters }: {
+  data: CorpPage; stakes: StakePoint[]; yearEnd: number; quarters: boolean; onQuarters: () => void;
+}) {
+  const maxBook = Math.max(0, ...stakes.map((h) => h.book_value ?? 0));
+  return (
+    <Section id="stakes" title="지분 추이" rows={stakes} empty="출자 표에 이 회사가 없습니다."
+             tools={yearEnd > 0 && yearEnd < data.stake_history.length && (
+               <button type="button" className={`btnQuiet ${quarters ? "btnQuietOn" : ""}`} onClick={onQuarters} aria-pressed={quarters}>
+                 분기 포함 {data.stake_history.length}건
+               </button>
+             )}
+             head={<tr><th>기준일</th><th>출자한 회사</th><th>주식 종류</th><th className="num">주식 수</th><th className="num">지분율</th><th className="num">장부가액</th><th>근거</th></tr>}
+             row={(h, i) => (
+               <tr key={i}>
+                 <td className="strong nowrap">{h.stlm_dt}</td>
+                 <td><Link to={`/corps/${h.investor_corp_code}`}>{h.investor_corp_name}</Link></td>
+                 <td className="dim">{h.share_class ?? "—"}</td>
+                 <td className="num">{num(h.shares)}</td>
+                 <td className="num">{pct(h.pct)}</td>
+                 <td className="num"><Bar v={h.book_value} max={maxBook}>{won(h.book_value)}</Bar></td>
+                 <td><Src r={h} /></td>
+               </tr>
+             )} />
+  );
+}
+
+function ShareholdersTable({ rows }: { rows: Shareholder[] }) {
+  return (
+    <Section id="shareholders" title="최대주주와 특수관계인" rows={rows} empty="이 날짜에 유효한 최대주주 표가 없습니다."
+             head={<tr><th>이름</th><th>관계</th><th>주식 종류</th><th className="num">주식 수</th><th className="num">지분율</th><th>근거</th></tr>}
+             row={(h, i) => (
+               <tr key={i}>
+                 <td className="strong">{h.holder_corp_code ? <Link to={`/corps/${h.holder_corp_code}`}>{h.nm}</Link> : h.nm}</td>
+                 <td className="dim">{h.relate ?? "—"}</td>
+                 <td className="dim">{h.stock_knd ?? "—"}</td>
+                 <td className="num">{num(h.shares)}</td>
+                 <td className="num">{pct(h.pct)}</td>
+                 <td><Src r={h} /></td>
+               </tr>
+             )} />
+  );
+}
+
+function ExecutivesTable({ rows, noOwnTable }: { rows: Executive[]; noOwnTable: boolean }) {
+  return (
+    <Section id="executives" title="임원" rows={rows}
+             empty={noOwnTable ? "임원 표가 없습니다. 아래 겸직 표 자리를 보세요." : "이 날짜에 유효한 임원 표가 없습니다."}
+             head={<tr><th>이름</th><th>등기구분</th><th>직위</th><th>상근</th><th>담당</th><th>재임 시작</th><th>근거</th></tr>}
+             row={(e, i) => (
+               <tr key={i}>
+                 <td className="strong nowrap">{e.nm}</td>
+                 <td>{e.rgist_exctv_at ? <span className={e.rgist_exctv_at === "사외이사" ? "chip" : "chip chipQuiet"}>{e.rgist_exctv_at}</span> : "—"}</td>
+                 <td>{e.ofcps ?? "—"}</td>
+                 <td className="dim">{e.fte_at ?? "—"}</td>
+                 <td className="dim">{e.chrg_job ?? "—"}</td>
+                 <td className="dim nowrap">{e.tenure_start_on ?? "—"}</td>
+                 <td><Src r={e} /></td>
+               </tr>
+             )} />
+  );
+}
+
+function ConcurrentTable({ rows }: { rows: ConcurrentPosition[] }) {
+  return (
+    <Section id="concurrent_positions" title="지주 겸직 표의 자리" rows={rows} empty="지주 겸직 표에 이 회사 자리가 없습니다."
+             note="지주 사업보고서의 계열회사 임원 겸직 현황 표에서."
+             head={<tr><th>이름</th><th>직책</th><th>상근</th><th>선임</th><th>지주</th><th>사람 연결</th><th>근거</th></tr>}
+             row={(c, i) => (
+               <tr key={i}>
+                 <td className="strong nowrap">{c.nm}</td>
+                 <td>{c.ofcps ?? "—"}</td>
+                 <td className="dim">{c.fte_at ?? "—"}</td>
+                 <td className="dim nowrap">{c.appointed_on ?? c.appointed_raw ?? "—"}</td>
+                 <td className="dim">{c.holding_corp_name}</td>
+                 <td className="dim">{c.person_method_label}</td>
+                 <td><Src r={c} /></td>
+               </tr>
+             )} />
+  );
+}
+
+function InvestmentsTable({ rows }: { rows: Investment[] }) {
+  return (
+    <Section id="investments" title="타법인 출자" rows={rows} empty="이 날짜에 유효한 출자 표가 없습니다."
+             head={<tr><th>출자 대상</th><th>목적</th><th>최초 취득</th><th className="num">주식 수</th><th className="num">지분율</th><th className="num">장부가액</th><th>근거</th></tr>}
+             row={(v, i) => (
+               <tr key={i}>
+                 <td className="strong">{v.investee_corp_code ? <Link to={`/corps/${v.investee_corp_code}`}>{v.investee_name}</Link> : v.investee_name}</td>
+                 <td className="dim">{v.invstmnt_purps ?? "—"}</td>
+                 <td className="dim nowrap">{v.frst_acqs_de ?? "—"}</td>
+                 <td className="num">{num(v.shares)}</td>
+                 <td className="num">{pct(v.pct)}</td>
+                 <td className="num">{won(v.book_value)}</td>
+                 <td><Src r={v} /></td>
+               </tr>
+             )} />
   );
 }
 
@@ -300,7 +298,7 @@ function Section<T>({ id, title, rows, empty, note, tools, head, row }: {
           </table>
           {rows.length > ROWS && (
             <button type="button" className={s.more} onClick={() => setAll((a) => !a)} aria-expanded={all}>
-              {all ? "처음 8줄만 보기" : `나머지 ${rows.length - ROWS}줄 더 보기`}
+              {all ? `처음 ${ROWS}줄만 보기` : `나머지 ${rows.length - ROWS}줄 더 보기`}
             </button>
           )}
         </div>
@@ -309,8 +307,7 @@ function Section<T>({ id, title, rows, empty, note, tools, head, row }: {
   );
 }
 
-// 근거 공시 링크. 접수번호 앞 8자리가 접수일이라 날짜 칩으로 보여 주고, 누르면 DART 뷰어
+// 근거 공시 칩 (components/DateChip). 표 행의 두 칸(접수번호·url)만 넘긴다
 function Src({ r }: { r: Pick<Ref, "source_rcept_no" | "url"> }) {
-  const d = r.source_rcept_no.slice(0, 8);
-  return <a className="chip chipQuiet" href={r.url} target="_blank" rel="noreferrer" title={`접수번호 ${r.source_rcept_no} — DART에서 보기`}>{`${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6, 8)}`}</a>;
+  return <DateChip rceptNo={r.source_rcept_no} url={r.url} />;
 }

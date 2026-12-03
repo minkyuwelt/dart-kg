@@ -68,6 +68,7 @@ class ApiTest(TempDuckDBTestCase):
     def test_health_and_corps(self):
         h = self.client.get("/health").json()
         self.assertEqual((h["duckdb"], h["documents_with_chunks"], h["retriever"]), ("ok", 1, "chunk:section_path"))
+        self.assertEqual((h["status"], h["neo4j"], h["problems"]), ("ok", "not used", []))   # 종합 판정은 서버가 내린다 (A3)
         corps = self.client.get("/corps").json()
         self.assertEqual([c["corp_code"] for c in corps], [KB])
 
@@ -117,6 +118,8 @@ class ApiTest(TempDuckDBTestCase):
         self.assertEqual((bank["corp"]["parent_corp_name"], bank["corp"]["stake_pct"], bank["corp"]["latest_report"]), ("KB금융", 100.0, None))
         self.assertEqual([(c["nm"], c["ofcps"], c["holding_corp_name"]) for c in bank["concurrent_positions"]], [("양종희", "기타비상무이사", "KB금융")])
         self.assertNotIn("person_id", bank["concurrent_positions"][0])
+        self.assertEqual((bank["concurrent_positions"][0]["person_method"], bank["concurrent_positions"][0]["person_method_label"]),
+                         ("holding_executive", "지주 임원 표와 같은 사람"))
         self.assertEqual([(h["stlm_dt"], h["pct"], h["book_value"], h["investor_corp_name"]) for h in bank["stake_history"]],
                          [("2024-12-31", 100.0, 100, "KB금융"), ("2025-12-31", 100.0, 120, "KB금융")])
         self.assertEqual(bank["executives"], [])
@@ -167,7 +170,9 @@ class ApiTest(TempDuckDBTestCase):
         kinds = {(c["kind"], c["subject"]) for c in r["reports"][0]["changes"]}
         self.assertIn(("executive_new", "박민수 (사외이사)"), kinds)
         self.assertIn(("shareholder_pct", "국민연금공단 보통주"), kinds)
-        self.assertEqual(r["reports"][0]["changes"][0]["kind_label"], "임원 신규")
+        self.assertEqual((r["reports"][0]["changes"][0]["kind_label"], r["reports"][0]["changes"][0]["direction"]), ("임원 신규", "new"))
+        self.assertEqual({c["direction"] for c in r["reports"][0]["changes"]}, {"new", "gone", "changed"})
+        self.assertEqual(r["summary"]["kind_labels"]["shareholder_pct"], "최대주주 지분율 변화")   # 화면이 종류 이름을 역추적하지 않게 (A3)
         self.assertEqual(self.client.get("/changes", params={"since": "2026-04-01", "until": "2026-03-01"}).status_code, 422)
 
     def test_text_changes(self):

@@ -4,7 +4,7 @@
     API_RETRIEVER=dense:kure-v3:section_path uvicorn ...   # Neo4j 없이 DuckDB 벡터 검색으로
 
 엔드포인트
-    GET  /health                                  DuckDB·Neo4j 연결, 임베딩 모델, LLM 키 유무
+    GET  /health                                  DuckDB·Neo4j 연결, 임베딩 모델, LLM 키 유무, 종합 판정(status)
     POST /ask                                     질문 → 답·인용·근거 링크 (src/rag/ask). use_llm=false면 검색만
                                                   그래프 질문이면 graph(관계표·파생 값·실행 기록)도 (0011)
     GET  /changes?since=&until=&corp=             변화 리포트 (src/reports/changes) JSON
@@ -32,11 +32,13 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from src.graph.query import REL_LABELS
 from src.rag.retrievers import make_retriever, parse_retriever_name
 from src.loaders.as_of import corp_page, executives_as_of, shareholders_as_of, target_corps
+from src.loaders.concurrent_positions import PERSON_METHOD_LABELS
 from src.loaders.duckdb_store import connect, is_lock_error
 from src.rag.ask import VIEWER_URL, ask
-from src.reports.changes import CHANGE_KINDS, PCT_THRESHOLD, build_report, summarize
+from src.reports.changes import CHANGE_KINDS, PCT_THRESHOLD, build_report, change_direction, summarize
 from src.reports import text_changes as tc
 
 DEFAULT_RETRIEVER = "graph:hybrid:kure-v3"   # 그래프 질문이 아니면 neo4j:hybrid:kure-v3와 같다 (0011)
@@ -96,6 +98,7 @@ class GraphRelationOut(BaseModel):
     src: str
     src_corp_code: str | None = None   # 수집 대상 회사일 때만(회사 페이지가 있는 회사). 사람·해외 법인·펀드는 None
     rel: str
+    rel_label: str                    # 관계 종류의 화면 이름 (src/graph/query.REL_LABELS)
     dst: str
     dst_corp_code: str | None = None
     value: str
@@ -132,6 +135,7 @@ class AskResponse(BaseModel):
 class ChangeOut(BaseModel):
     kind: str
     kind_label: str
+    direction: str                    # new | gone | changed (src/reports/changes.change_direction)
     subject: str
     before: str
     after: str
@@ -154,7 +158,7 @@ class ChangesResponse(BaseModel):
     since: date
     until: date
     pct_threshold: float
-    summary: dict
+    summary: dict                     # summarize() + kind_labels(종류 코드 → 이름)
     reports: list[ReportChangesOut]
 
 
@@ -259,7 +263,7 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
 
     @app.get("/health")
     def health() -> dict:
-        out = {"retriever": retriever_name, "embedder": getattr(app.state.embedder, "name", None), "duckdb": "ok", "neo4j": "not used",
+        out = {"status": "ok", "retriever": retriever_name, "embedder": getattr(app.state.embedder, "name", None), "duckdb": "ok", "neo4j": "not used",
                "llm_key": bool(os.getenv("OPENAI_API_KEY"))}
         try:
             with _open_duckdb() as con:
@@ -272,6 +276,11 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
                 out["neo4j"] = "ok"
             except Exception as e:
                 out["neo4j"] = f"연결 실패: {type(e).__name__}"
+        # 종합 판정과 문제 문구는 서버가 만든다. 화면은 status와 problems만 보여 준다 (코드 리뷰 A3)
+        out["problems"] = ([f"DuckDB {out['duckdb']}"] if out["duckdb"] != "ok" else []) + \
+                          ([f"Neo4j {out['neo4j']}"] if out["neo4j"] not in ("ok", "not used") else [])
+        if out["problems"]:
+            out["status"] = "degraded"
         return out
 
     @app.post("/ask", response_model=AskResponse)
@@ -306,7 +315,7 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
             g = result.graph
             graph = GraphOut(
                 n=result.graph_number, cited=result.graph_cited, trace=g.trace(),
-                relations=[GraphRelationOut(src=r["src"], src_corp_code=page_of(r.get("src_corp_code")), rel=r["rel"],
+                relations=[GraphRelationOut(src=r["src"], src_corp_code=page_of(r.get("src_corp_code")), rel=r["rel"], rel_label=REL_LABELS.get(r["rel"], r["rel"]),
                                             dst=r["dst"], dst_corp_code=page_of(r.get("dst_corp_code")), value=r["value"], valid_from=r["valid_from"],
                                             valid_to=r["valid_to"], source_rcept_no=r["source_rcept_no"],
                                             url=VIEWER_URL.format(rcept_no=r["source_rcept_no"]) if r["source_rcept_no"] else None)
@@ -326,9 +335,12 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
             results = build_report(con, since, until, corp)
         reports = [ReportChangesOut(rcept_no=r.rcept_no, corp_code=r.corp_code, corp_name=r.corp_name, report_nm=r.report_nm, rcept_dt=r.rcept_dt,
                                     stlm_dt=r.stlm_dt, prev_stlm_dt=r.prev_stlm_dt, url=r.url,
-                                    changes=[ChangeOut(kind=c.kind, kind_label=CHANGE_KINDS[c.kind], subject=c.subject, before=c.before, after=c.after, note=c.note)
+                                    changes=[ChangeOut(kind=c.kind, kind_label=CHANGE_KINDS[c.kind], direction=change_direction(c.kind),
+                                                               subject=c.subject, before=c.before, after=c.after, note=c.note)
                                              for c in r.changes]) for r in results]
-        return ChangesResponse(since=since, until=until, pct_threshold=PCT_THRESHOLD, summary=summarize(results), reports=reports)
+        summary = summarize(results)
+        summary["kind_labels"] = {k: CHANGE_KINDS[k] for k in summary["by_kind"]}
+        return ChangesResponse(since=since, until=until, pct_threshold=PCT_THRESHOLD, summary=summary, reports=reports)
 
     @app.get("/changes/text", response_model=TextChangesResponse)
     def get_text_changes(since: date | None = None, until: date | None = None, days: int = Query(7, ge=1, le=366),
@@ -372,6 +384,8 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
             _with_url(page["corp"]["latest_report"])
         for key in ("executives", "shareholders", "investments", "concurrent_positions", "stake_history"):
             page[key] = [_with_url(r) for r in page[key]]
+        for c in page["concurrent_positions"]:
+            c["person_method_label"] = PERSON_METHOD_LABELS.get(c["person_method"], c["person_method"])
         return page
 
     @app.get("/corps/{corp_code}/executives")
