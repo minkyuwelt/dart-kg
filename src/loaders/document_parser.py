@@ -34,8 +34,9 @@
 `<P>2. 연결재무제표 작성기준 : </P>`, `<P>16. 리스 :(1) 리스 이용자…</P>`다. 그래서 주석 44개가 절 하나(최대 10만 자)로
 뭉쳤다. → "주석" 절 안에서 `N. 제목 :` 모양 문단은 N이 앞 소제목 번호보다 크고 3 이내일 때 하위 절로 연다
 (_Walker.add_paragraph). 콜론 뒤 글은 그 절의 첫 문단. 소제목이 앞 문장과 한 <P>에 붙어 있으면(SPAN 둘) 글 가운데서
-찾아 앞 글은 현재 절에 남긴다. 콜론 없이 본문이 바로 붙은 소제목("44. 보고기간 후 사건연결실체는…")은 제목 끝을 알 수 없어
-앞 절에 남긴다.
+찾아 앞 글은 현재 절에 남긴다. 콜론 없이 본문이 바로 붙은 소제목("1. 지배기업의 개요지배기업인 주식회사…", 국민카드·하나캐피탈·
+신한 계열 전부)은 본문 첫 표식("(1)"·"가."·"지배기업인"·"당사는"…) 앞까지를 제목으로 어림한다 (split_fused_heading). 절 경계는
+맞고 제목 글자가 조금 틀릴 수 있다.
 """
 
 import json
@@ -60,6 +61,14 @@ NOTE_PATH_RE = re.compile(r"재무제표\s*주석")
 NOTE_HEADING_COLON_RE = re.compile(r"(\d{1,2})\s*\.\s*([^\d\s:：][^:：]{0,59}?)\s*[:：]\s*")
 NOTE_HEADING_SHORT_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^\d\s:：][^:：]{0,39})$")
 DATE_BEFORE_RE = re.compile(r"\d\s*\.?\s*$")  # 번호 바로 앞이 이런 모양이면 날짜의 일부
+# 콜론 없이 제목과 본문이 붙은 소제목 (노트북 실측 2026-12-03: 국민카드 `<P>1. 지배기업의 개요지배기업인 주식회사 KB국민카드…`,
+# 하나캐피탈 `<P>1. 일반사항하나캐피탈 주식회사…`, 신한카드 `1. 연결대상기업의 개요지배기업인…` — DART 원문이 줄바꿈을 잃었다).
+# 제목 끝은 본문이 시작되는 표식으로 어림한다: 구조 기호가 먼저("(1)", "가.", "1)", "2-1"), 없으면 본문 첫 낱말, 그것도 없으면 30자
+NOTE_FUSED_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^\d\s:：].*)$", re.S)
+BODY_STRUCTURE_RE = re.compile(r"\(1\)|(?<!\d)1\)|가\.|\d-\d")
+BODY_WORD_RE = re.compile(r"지배기업인|당사는|당사의|당사와|당행은|당행의|회사는|연결실체는|연결실체의|연결회사는|연결회사의|주식회사|당기말|당기 및|당기와|"
+                          r"보고기간종료일|보고기간 말|다음과 같|이하 ")
+FUSED_TITLE_MAX = 30
 NOTE_HEADING_GAP = 3  # 앞 소제목 번호와의 허용 간격 (SPAN에 든 소제목을 놓쳐도 다음 것부터 이어 간다)
 
 
@@ -346,6 +355,10 @@ class _Walker:
             if not next_number(m) or DATE_BEFORE_RE.search(text[:m.start()]):
                 continue
             return text[:m.start()].strip(), int(m.group(1)), f"{m.group(1)}. {m.group(2).strip()}", text[m.end():].strip()
+        m = NOTE_FUSED_RE.match(text)
+        if m and next_number(m):
+            title, rest = split_fused_heading(m.group(2))
+            return "", int(m.group(1)), f"{m.group(1)}. {title}", rest
         return None
 
     def walk(self, elem: ET.Element, caption: str | None = None, unit: str | None = None) -> None:
@@ -403,6 +416,20 @@ class _Walker:
                 caption = None
             else:
                 self.walk(child, caption, unit)
+
+
+def split_fused_heading(body: str) -> tuple[str, str]:
+    """콜론 없이 본문이 바로 붙은 소제목에서 (제목, 본문)을 어림한다. 표식은 제목 2자 뒤부터 FUSED_TITLE_MAX*2자 안에서 찾는다."""
+    window = body[: FUSED_TITLE_MAX * 2]
+    cut = None
+    for pattern in (BODY_STRUCTURE_RE, BODY_WORD_RE):
+        m = pattern.search(window, 2)
+        if m:
+            cut = m.start()
+            break
+    if cut is None:
+        cut = min(FUSED_TITLE_MAX, len(body))
+    return body[:cut].strip(), body[cut:].strip()
 
 
 # 숫자와 기호만 있는 칸 (금액, 비율, 증감 표시). 글이 든 표를 가려낼 때 "숫자 칸"으로 센다. 숫자가 하나는 있어야 하므로

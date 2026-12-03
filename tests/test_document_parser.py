@@ -12,7 +12,7 @@
 import unittest
 from pathlib import Path
 
-from src.loaders.document_parser import Table, escape_stray, explain_failure, is_prose_table, normalize_encoding, parse_document_xml, parse_table, parse_tree
+from src.loaders.document_parser import Table, escape_stray, explain_failure, is_prose_table, normalize_encoding, parse_document_xml, parse_table, parse_tree, split_fused_heading
 from src.loaders.documents import raw_context, rebuild_sections, save_document, why_lxml
 from src.loaders.duckdb_store import connect
 from tests.test_documents import make_zip
@@ -362,7 +362,7 @@ class NoteParagraphHeadingTest(unittest.TestCase):
         children = [s for s in self.parsed.sections if s.parent_section_id == note.section_id]
         self.assertEqual([s.title for s in children],
                          ["1. 지배기업의 개요 및 보고주체", "2. 연결재무제표 작성기준", "5. 부문별공시", "6. 금융자산과 금융부채",
-                          "7. 상각후원가 측정 예치금", "8. 기타자산"])
+                          "7. 상각후원가 측정 예치금", "8. 기타자산", "9. 보고기간 후 사건"])
         self.assertTrue(all(s.depth == 3 and not s.explicit and s.is_note for s in children))
         self.assertEqual(children[0].path, "III. 재무에 관한 사항 > 3. 연결재무제표 주석 > 1. 지배기업의 개요 및 보고주체")
         self.assertEqual(note.paragraphs, [])  # 주석 뿌리에는 글이 남지 않는다
@@ -374,10 +374,10 @@ class NoteParagraphHeadingTest(unittest.TestCase):
                          ["(1) 회계기준의 적용", "연결실체는 2024년 1월 1일로 개시하는 회계기간부터 다음 기준서를 적용하였습니다."])
         self.assertEqual(len(self.by_title["6. 금융자산과 금융부채"].tables), 1)
 
-    def test_number_gap_over_three_and_long_colonless_text_stay_as_paragraphs(self):
+    def test_number_gap_over_three_stays_a_paragraph_and_colonless_heading_is_split(self):
         self.assertEqual(self.by_title["5. 부문별공시"].paragraphs,
                          ["번호가 건너뛰어도 3 이내면 소제목이다.", "9. 파생금융상품 : 네 개를 건너뛰면 소제목이 아니라 문단이다."])
-        self.assertTrue(self.by_title["8. 기타자산"].paragraphs[-1].startswith("9. 보고기간 후 사건"))
+        self.assertTrue(self.by_title["9. 보고기간 후 사건"].paragraphs[0].startswith("연결실체는 2025년 2월 5일 이사회 결의로"))
 
     def test_heading_in_the_middle_of_a_paragraph_splits_it_but_dates_do_not(self):
         # SPAN 둘이 한 P에: 앞 문장은 7번 절에 남고, "8. 기타자산 :"에서 절이 열린다. 앞 문장의 "2024. 4. 11일…(단위:백만원)"은 날짜라 제외
@@ -385,6 +385,42 @@ class NoteParagraphHeadingTest(unittest.TestCase):
                          ["(*1) 2024년 이후 실현될 이연법인세는 2024. 4. 11일에 적용한 26.4%로 측정함(단위:백만원)."])
         self.assertEqual(self.by_title["8. 기타자산"].paragraphs[0], "(1) 당기말 현재 기타자산의 구성내역은 다음과 같습니다.")
         self.assertNotIn("4. 11일에 적용한 26.4%로 측정함(단위", self.by_title)
+
+    def test_fused_headings_are_split_at_body_markers(self):
+        # 노트북 실측 2026-12-03: 국민카드·하나캐피탈·신한카드·신한은행 원문 (콜론 없이 제목과 본문이 한 문단)
+        cases = {
+            "지배기업의 개요지배기업인 주식회사 KB국민카드(이하 \"회사\")는 신용카드업 등을": ("지배기업의 개요", "지배기업인 주식회사"),
+            "연결재무제표의 작성 기준가. 회계기준의 적용회사와 회사의 종속기업": ("연결재무제표의 작성 기준", "가. 회계기준의"),
+            "중요한 회계정책 연결실체는 기업회계기준서 제1110호": ("중요한 회계정책", "연결실체는 기업회계"),
+            "재무제표 작성기준 및 중요한 회계정책2-1 재무제표 작성기준연결회사의": ("재무제표 작성기준 및 중요한 회계정책", "2-1 재무제표"),
+            "연결대상회사의 개요(1) 지배기업의 개요지배기업인 주식회사 신한은행": ("연결대상회사의 개요", "(1) 지배기업의"),
+            "보고기간 후 사건연결실체는 2025년 2월 5일 이사회 결의에 의거": ("보고기간 후 사건", "연결실체는 2025년"),
+            "일반사항하나캐피탈 주식회사(이하 \"당사\")와 그 종속기업": ("일반사항하나캐피탈", "주식회사(이하"),  # 어림의 한계
+            "표식이 하나도 없는 긴 글이 서른 자를 넘어가면 서른 자에서 자른다고 정했다": ("표식이 하나도 없는 긴 글이 서른 자를 넘어가면 서른", "자에서 자른다고 정했다"),
+        }
+        for body, (title, rest_head) in cases.items():
+            with self.subTest(body=body[:20]):
+                got_title, got_rest = split_fused_heading(body)
+                self.assertEqual(got_title, title)
+                self.assertTrue(got_rest.startswith(rest_head), got_rest)
+
+    def test_fused_heading_opens_a_section_only_for_the_expected_number(self):
+        xml = """<?xml version="1.0" encoding="utf-8"?><DOCUMENT><BODY>
+<SECTION-1><TITLE ATOC="Y">3. 연결재무제표 주석</TITLE>
+<P>주식회사 KB국민카드와 그 종속기업</P>
+<P>1. 지배기업의 개요지배기업인 주식회사 KB국민카드(이하 "회사")는 2011년 설립되었습니다.</P>
+<P>2. 연결재무제표의 작성 기준가. 회계기준의 적용회사와 회사의 종속기업의 연결재무제표는 K-IFRS에 따라 작성되었습니다.</P>
+<P>1) 연결실체가 채택한 제ㆍ개정 기준서 및 해석서</P>
+<P>7. 번호가 멀리 뛴 문단은 본문이다 연결실체는 그렇게 본다.</P>
+</SECTION-1></BODY></DOCUMENT>"""
+        parsed = parse_document_xml("x.xml", xml.encode("utf-8"))
+        by_title = {s.title: s for s in parsed.sections}
+        self.assertEqual([s.title for s in parsed.sections if s.note_no is not None], ["1. 지배기업의 개요", "2. 연결재무제표의 작성 기준"])
+        self.assertEqual(by_title["3. 연결재무제표 주석"].paragraphs, ["주식회사 KB국민카드와 그 종속기업"])
+        self.assertEqual(by_title["1. 지배기업의 개요"].paragraphs, ['지배기업인 주식회사 KB국민카드(이하 "회사")는 2011년 설립되었습니다.'])
+        self.assertEqual(by_title["2. 연결재무제표의 작성 기준"].paragraphs,
+                         ["가. 회계기준의 적용회사와 회사의 종속기업의 연결재무제표는 K-IFRS에 따라 작성되었습니다.",
+                          "1) 연결실체가 채택한 제ㆍ개정 기준서 및 해석서", "7. 번호가 멀리 뛴 문단은 본문이다 연결실체는 그렇게 본다."])
 
     def test_rule_only_applies_under_note_sections(self):
         self.assertEqual(self.by_title["I. 회사의 개요"].paragraphs,
