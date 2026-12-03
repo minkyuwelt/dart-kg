@@ -28,6 +28,13 @@
 어느 단계에서 성공했는지를 document_parse.parser에 남겨 단계별 건수를 알 수 있게 한다 (인코딩을 바꿨으면 "+cp949").
 글이 든 표 두 가지(칸 하나짜리 글상자, 머리행 없는 한 줄 한 칸 본문)는 표가 아니라 문단으로 넣는다 (0007).
 "글자 → 트리"는 parse_tree() 한 함수다.
+
+주석 소제목 (2026-12-03, 노트북 실측 KB금융 2024.12 사업보고서 20250314001704): 2025년 지주 보고서 5개만 주석 소제목이
+`TITLE ATOC="Y"`이고, 나머지 130여 개 보고서는 소제목이 그냥 문단 `<P>1. 지배기업의 개요 및 보고주체 : 본문…</P>`,
+`<P>2. 연결재무제표 작성기준 : </P>`, `<P>16. 리스 :(1) 리스 이용자…</P>`다. 그래서 주석 44개가 절 하나(최대 10만 자)로
+뭉쳤다. → "주석" 절 안에서 `N. 제목 :` 모양 문단은 N이 앞 소제목 번호보다 크고 3 이내일 때 하위 절로 연다
+(_Walker.add_paragraph). 콜론 뒤 글은 그 절의 첫 문단. 콜론 없이 본문이 바로 붙은 소제목("44. 보고기간 후 사건연결실체는…")은
+제목 끝을 알 수 없어 앞 절에 남긴다.
 """
 
 import json
@@ -46,6 +53,10 @@ WS_RE = re.compile(r"\s+")
 
 # "재무제표 주석" 아래 섹션은 양이 많아(제목의 절반 이상) 청킹 실험에서 포함/제외 변수가 된다.
 NOTE_PATH_RE = re.compile(r"재무제표\s*주석")
+# 주석 소제목 문단. `N. 제목 : 본문`(콜론 앞 60자 이내) 또는 콜론 없는 짧은 `N. 제목`(40자 이내). 연도("2024. 12.")는 \d{1,2}에 안 걸린다
+NOTE_HEADING_COLON_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^:：]{1,60}?)\s*[:：]\s*(.*)$", re.S)
+NOTE_HEADING_SHORT_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^:：]{1,40})$")
+NOTE_HEADING_GAP = 3  # 앞 소제목 번호와의 허용 간격 (SPAN에 든 소제목을 놓쳐도 다음 것부터 이어 간다)
 
 
 @dataclass
@@ -72,6 +83,7 @@ class Section:
     explicit: bool            # SECTION 태그로 열렸는가 (False = TITLE만으로 연 하위 섹션)
     paragraphs: list[str] = field(default_factory=list)
     tables: list[Table] = field(default_factory=list)
+    note_no: int | None = None  # 주석 소제목 문단 규칙으로 연 절이면 그 번호 (다음 소제목의 번호 검사에 쓴다)
 
     @property
     def text(self) -> str:
@@ -294,6 +306,37 @@ class _Walker:
         self.stack.append(section)
         return section
 
+    def add_paragraph(self, text: str) -> None:
+        """문단을 현재 절에 넣는다. 단, "주석" 절 바로 아래의 `N. 제목 :` 문단은 소제목이라 하위 절을 연다 (모듈 설명 참조)."""
+        heading = self._note_heading(text)
+        if heading is None:
+            self.current().paragraphs.append(text)
+            return
+        number, title, rest = heading
+        root = self.current() if self.current().note_no is None else self.stack[-2]
+        section = self.open(root.depth + 1, title, None, None, None, explicit=False)
+        section.note_no = number
+        if rest:
+            section.paragraphs.append(rest)
+
+    def _note_heading(self, text: str) -> tuple[int, str, str] | None:
+        """현재 절이 주석 뿌리("…주석" 제목의 절)거나 이 규칙으로 연 소제목 절일 때만, 다음 번호의 소제목이면 (번호, 제목, 나머지 글)."""
+        current = self.current()
+        if current.note_no is not None:
+            prev = current.note_no
+        elif "주석" in current.title:
+            prev = 0
+        else:
+            return None
+        m = NOTE_HEADING_COLON_RE.match(text) or NOTE_HEADING_SHORT_RE.match(text)
+        if not m:
+            return None
+        number = int(m.group(1))
+        if not prev < number <= prev + NOTE_HEADING_GAP:
+            return None
+        rest = m.group(3).strip() if m.lastindex and m.lastindex >= 3 else ""
+        return number, f"{number}. {m.group(2).strip()}", rest
+
     def walk(self, elem: ET.Element, caption: str | None = None, unit: str | None = None) -> None:
         for child in elem:
             tag = child.tag
@@ -322,12 +365,12 @@ class _Walker:
             elif tag == "TITLE":  # 목차에 없는 소제목(ATOC="N")은 문단으로, 표 캡션 후보로
                 text = clean_text(child)
                 if text:
-                    self.current().paragraphs.append(text)
+                    self.add_paragraph(text)
                     caption = text
             elif tag == "P":
                 text = clean_text(child)
                 if text:
-                    self.current().paragraphs.append(text)
+                    self.add_paragraph(text)
             elif tag == "TU":
                 unit = clean_text(child) or unit
             elif tag == "TABLE-GROUP":
@@ -338,11 +381,12 @@ class _Walker:
                     # 칸이 하나뿐인 표는 표가 아니라 글상자다. DART는 재무제표 주석 본문을 이렇게 쓴다
                     # (2026-11-24 확인: "1. 지배기업의 개요" 본문 전체가 TD 하나 안에 있었음). 문단으로 취급한다
                     for text in _box_paragraphs(cells[0]) if cells else []:
-                        self.current().paragraphs.append(text)
+                        self.add_paragraph(text)
                 else:
                     table = parse_table(child, caption, unit)
                     if is_prose_table(table):
-                        self.current().paragraphs.extend(prose_rows(table))
+                        for text in prose_rows(table):
+                            self.add_paragraph(text)
                     else:
                         self.current().tables.append(table)
                 caption = None

@@ -323,3 +323,69 @@ class RebuildSectionsTest(TempDuckDBTestCase):
         self.assertEqual(note_count, 3)
         self.assertIn('"header_rows": 2', tables)
         self.assertEqual((partial["documents"], partial["by_parser"]), (1, {"etree": 1, "lxml": 1}))
+
+
+# 2026-12-03 노트북 실측(KB금융 2024.12 사업보고서 20250314001704 55657~110612행): 2025년 지주 보고서 5개를 뺀 130여 개는
+# 주석 소제목이 TITLE이 아니라 `N. 제목 :` 문단이어서 주석 전체가 절 하나(최대 10만 자)였다.
+NOTE_PARAGRAPH_HEADINGS_XML = """<?xml version="1.0" encoding="utf-8"?>
+<DOCUMENT><DOCUMENT-NAME ACODE="11011">사업보고서</DOCUMENT-NAME><BODY>
+<SECTION-1><TITLE ATOC="Y" ATOCID="3">I. 회사의 개요</TITLE>
+<P>1. 회사의 개요 : 본문 절에서는 소제목 규칙을 쓰지 않는다.</P>
+<P>2. 회사의 연혁 :</P>
+</SECTION-1>
+<SECTION-1><TITLE ATOC="Y" ATOCID="10">III. 재무에 관한 사항</TITLE>
+<SECTION-2><TITLE ATOC="Y" ATOCID="134">3. 연결재무제표 주석</TITLE>
+<P></P>
+<P>1. 지배기업의 개요 및 보고주체 : 주식회사 KB금융지주(이하 "지배기업")는 2008년 9월 29일 설립되었습니다.</P>
+<P>2. 연결재무제표 작성기준 : </P>
+<P><SPAN> (1) 회계기준의 적용</SPAN></P>
+<P>연결실체는 2024년 1월 1일로 개시하는 회계기간부터 다음 기준서를 적용하였습니다.</P>
+<P>5. 부문별공시 : 번호가 건너뛰어도 3 이내면 소제목이다.</P>
+<P>9. 파생금융상품 : 네 개를 건너뛰면 소제목이 아니라 문단이다.</P>
+<P>6. 금융자산과 금융부채 :</P>
+<TABLE><TBODY><TR><TD>자산총계</TD><TD>1,000</TD></TR><TR><TD>부채총계</TD><TD>800</TD></TR></TBODY></TABLE>
+<P>7. 상각후원가 측정 예치금</P>
+<P>8. 보고기간 후 사건연결실체는 2025년 2월 5일 이사회 결의로 자기주식을 취득하여 소각할 예정입니다. 이 문단은 콜론이 없고 길어 제목 끝을 모른다.</P>
+</SECTION-2>
+<SECTION-2><TITLE ATOC="Y" ATOCID="135">4. 별도재무제표</TITLE><P>1. 별도 본문 : 주석 절이 아니다.</P></SECTION-2>
+</SECTION-1></BODY></DOCUMENT>"""
+
+
+class NoteParagraphHeadingTest(unittest.TestCase):
+    def setUp(self):
+        self.parsed = parse_document_xml("20250314001704.xml", NOTE_PARAGRAPH_HEADINGS_XML.encode("utf-8"))
+        self.by_title = {s.title: s for s in self.parsed.sections}
+
+    def test_numbered_paragraphs_under_note_root_become_subsections(self):
+        note = self.by_title["3. 연결재무제표 주석"]
+        children = [s for s in self.parsed.sections if s.parent_section_id == note.section_id]
+        self.assertEqual([s.title for s in children],
+                         ["1. 지배기업의 개요 및 보고주체", "2. 연결재무제표 작성기준", "5. 부문별공시", "6. 금융자산과 금융부채",
+                          "7. 상각후원가 측정 예치금"])
+        self.assertTrue(all(s.depth == 3 and not s.explicit and s.is_note for s in children))
+        self.assertEqual(children[0].path, "III. 재무에 관한 사항 > 3. 연결재무제표 주석 > 1. 지배기업의 개요 및 보고주체")
+        self.assertEqual(note.paragraphs, [])  # 주석 뿌리에는 글이 남지 않는다
+
+    def test_text_after_colon_is_first_paragraph_and_body_stays_in_its_section(self):
+        self.assertEqual(self.by_title["1. 지배기업의 개요 및 보고주체"].paragraphs,
+                         ['주식회사 KB금융지주(이하 "지배기업")는 2008년 9월 29일 설립되었습니다.'])
+        self.assertEqual(self.by_title["2. 연결재무제표 작성기준"].paragraphs,
+                         ["(1) 회계기준의 적용", "연결실체는 2024년 1월 1일로 개시하는 회계기간부터 다음 기준서를 적용하였습니다."])
+        self.assertEqual(len(self.by_title["6. 금융자산과 금융부채"].tables), 1)
+
+    def test_number_gap_over_three_and_long_colonless_text_stay_as_paragraphs(self):
+        self.assertEqual(self.by_title["5. 부문별공시"].paragraphs,
+                         ["번호가 건너뛰어도 3 이내면 소제목이다.", "9. 파생금융상품 : 네 개를 건너뛰면 소제목이 아니라 문단이다."])
+        self.assertTrue(self.by_title["7. 상각후원가 측정 예치금"].paragraphs[0].startswith("8. 보고기간 후 사건"))
+
+    def test_rule_only_applies_under_note_sections(self):
+        self.assertEqual(self.by_title["I. 회사의 개요"].paragraphs,
+                         ["1. 회사의 개요 : 본문 절에서는 소제목 규칙을 쓰지 않는다.", "2. 회사의 연혁 :"])
+        self.assertEqual(self.by_title["4. 별도재무제표"].paragraphs, ["1. 별도 본문 : 주석 절이 아니다."])
+        self.assertNotIn("1. 회사의 개요", self.by_title)
+
+    def test_title_based_notes_of_2025_reports_are_unchanged(self):
+        parsed = parse_document_xml("x.xml", LENIENT_XML.encode("utf-8"))
+        titles = [s.title for s in parsed.sections]
+        self.assertEqual(titles.count("1. 지배기업의 개요 (연결)"), 1)
+        self.assertNotIn("1. 지배기업", [s.title for s in parsed.sections if s.note_no is not None])
