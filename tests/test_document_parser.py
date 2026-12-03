@@ -345,7 +345,8 @@ NOTE_PARAGRAPH_HEADINGS_XML = """<?xml version="1.0" encoding="utf-8"?>
 <P>6. 금융자산과 금융부채 :</P>
 <TABLE><TBODY><TR><TD>자산총계</TD><TD>1,000</TD></TR><TR><TD>부채총계</TD><TD>800</TD></TR></TBODY></TABLE>
 <P>7. 상각후원가 측정 예치금</P>
-<P>8. 보고기간 후 사건연결실체는 2025년 2월 5일 이사회 결의로 자기주식을 취득하여 소각할 예정입니다. 이 문단은 콜론이 없고 길어 제목 끝을 모른다.</P>
+<P><SPAN>(*1) 2024년 이후 실현될 이연법인세는 2024. 4. 11일에 적용한 26.4%로 측정함(단위:백만원).</SPAN><SPAN>8. 기타자산 :(1) 당기말 현재 기타자산의 구성내역은 다음과 같습니다.</SPAN></P>
+<P>9. 보고기간 후 사건연결실체는 2025년 2월 5일 이사회 결의로 자기주식을 취득하여 소각할 예정입니다. 이 문단은 콜론이 없고 길어 제목 끝을 모른다.</P>
 </SECTION-2>
 <SECTION-2><TITLE ATOC="Y" ATOCID="135">4. 별도재무제표</TITLE><P>1. 별도 본문 : 주석 절이 아니다.</P></SECTION-2>
 </SECTION-1></BODY></DOCUMENT>"""
@@ -361,7 +362,7 @@ class NoteParagraphHeadingTest(unittest.TestCase):
         children = [s for s in self.parsed.sections if s.parent_section_id == note.section_id]
         self.assertEqual([s.title for s in children],
                          ["1. 지배기업의 개요 및 보고주체", "2. 연결재무제표 작성기준", "5. 부문별공시", "6. 금융자산과 금융부채",
-                          "7. 상각후원가 측정 예치금"])
+                          "7. 상각후원가 측정 예치금", "8. 기타자산"])
         self.assertTrue(all(s.depth == 3 and not s.explicit and s.is_note for s in children))
         self.assertEqual(children[0].path, "III. 재무에 관한 사항 > 3. 연결재무제표 주석 > 1. 지배기업의 개요 및 보고주체")
         self.assertEqual(note.paragraphs, [])  # 주석 뿌리에는 글이 남지 않는다
@@ -376,7 +377,14 @@ class NoteParagraphHeadingTest(unittest.TestCase):
     def test_number_gap_over_three_and_long_colonless_text_stay_as_paragraphs(self):
         self.assertEqual(self.by_title["5. 부문별공시"].paragraphs,
                          ["번호가 건너뛰어도 3 이내면 소제목이다.", "9. 파생금융상품 : 네 개를 건너뛰면 소제목이 아니라 문단이다."])
-        self.assertTrue(self.by_title["7. 상각후원가 측정 예치금"].paragraphs[0].startswith("8. 보고기간 후 사건"))
+        self.assertTrue(self.by_title["8. 기타자산"].paragraphs[-1].startswith("9. 보고기간 후 사건"))
+
+    def test_heading_in_the_middle_of_a_paragraph_splits_it_but_dates_do_not(self):
+        # SPAN 둘이 한 P에: 앞 문장은 7번 절에 남고, "8. 기타자산 :"에서 절이 열린다. 앞 문장의 "2024. 4. 11일…(단위:백만원)"은 날짜라 제외
+        self.assertEqual(self.by_title["7. 상각후원가 측정 예치금"].paragraphs,
+                         ["(*1) 2024년 이후 실현될 이연법인세는 2024. 4. 11일에 적용한 26.4%로 측정함(단위:백만원)."])
+        self.assertEqual(self.by_title["8. 기타자산"].paragraphs[0], "(1) 당기말 현재 기타자산의 구성내역은 다음과 같습니다.")
+        self.assertNotIn("4. 11일에 적용한 26.4%로 측정함(단위", self.by_title)
 
     def test_rule_only_applies_under_note_sections(self):
         self.assertEqual(self.by_title["I. 회사의 개요"].paragraphs,
