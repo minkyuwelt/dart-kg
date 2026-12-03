@@ -9,6 +9,8 @@ import dagster as dg
 from dagster._core.scheduler.instigation import InstigatorStatus, InstigatorType, TickStatus
 
 from src.pipeline import status
+import duckdb
+
 from src.pipeline.status import STALE_HOURS, asset_rows, job_rows, render, render_sync, schedule_rows
 
 
@@ -98,9 +100,9 @@ class RunsAndAssetsTest(unittest.TestCase):
         text = render_sync(cs, rs, None)
         self.assertIn("조각", text); self.assertIn("→ 일치", text)
         self.assertIn("관계", text); self.assertIn("불일치 → graph_job 실행", text)
-        self.assertIn("Neo4j 연결 안 됨 — ServiceUnavailable", render_sync(None, None, "ServiceUnavailable: x"))
+        self.assertIn("Neo4j 연결 안 됨 — RuntimeError: ServiceUnavailable", render_sync(None, None, RuntimeError("ServiceUnavailable: x")))
         # DuckDB 잠금(쓰는 run이 도는 중)은 Neo4j 안내가 아니라 "쓰는 중"으로 (2026-11-27 12:02 색인 run 중에 봄)
-        lock = render_sync(None, None, 'IOException: IO Error: Could not set lock on file "data/dartkg.duckdb": Conflicting lock')
+        lock = render_sync(None, None, duckdb.IOException('IO Error: Could not set lock on file "data/dartkg.duckdb": Conflicting lock'))
         self.assertIn("DuckDB가 쓰는 중", lock)
         self.assertNotIn("docker compose", lock)
 

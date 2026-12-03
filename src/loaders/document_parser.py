@@ -364,16 +364,13 @@ def is_prose_table(table: Table) -> bool:
     """
     if table.header_rows or not table.rows or max(len(r) for r in table.rows) > 3:
         return False
-    cells = [c for r in table.rows for c in dict.fromkeys(r) if c]  # 병합으로 복제된 칸은 한 번만
-    if not cells:
-        return False
-    numeric = sum(1 for c in cells if NUMERIC_CELL_RE.match(c))
-    return numeric / len(cells) <= 0.2 and sum(map(len, cells)) / len(cells) >= 15
+    st = table_stats(table)  # 계산은 table_stats 한 곳에, 여기는 기준만
+    return st["cells"] > 0 and st["numeric_ratio"] <= 0.2 and st["avg_len"] >= 15
 
 
 def table_stats(table: Table) -> dict:
-    """글-표 판별에 쓰는 수치. section CLI가 표마다 출력해 기준(15자, 20%)이 맞는지 눈으로 보는 용도."""
-    cells = [c for r in table.rows for c in dict.fromkeys(r) if c]
+    """글-표 판별에 쓰는 수치. is_prose_table이 이것으로 판정하고, section CLI가 표마다 출력해 기준(15자, 20%)이 맞는지 눈으로 본다."""
+    cells = [c for r in table.rows for c in dict.fromkeys(r) if c]  # 병합으로 복제된 칸은 한 번만
     numeric = sum(1 for c in cells if NUMERIC_CELL_RE.match(c))
     return {"cells": len(cells), "avg_len": round(sum(map(len, cells)) / len(cells), 1) if cells else 0.0,
             "numeric_ratio": round(numeric / len(cells), 2) if cells else 0.0}

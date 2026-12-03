@@ -129,14 +129,17 @@ def render(schedules: list[dict], jobs: list[dict], assets: list[dict], now: flo
     return "\n".join(out)
 
 
-def render_sync(chunk_stats: dict | None, relation_stats: dict | None, error: str | None) -> str:
+def render_sync(chunk_stats: dict | None, relation_stats: dict | None, error: BaseException | None) -> str:
+    from src.loaders.duckdb_store import is_lock_error
+
     out = ["", "## DuckDB ↔ Neo4j"]
-    if error:
-        # DuckDB 잠금은 Neo4j 문제가 아니다: 쓰는 run(relations·rag_index 등)이 돌고 있으면 읽기 전용 연결도 막힌다 (CLAUDE.md). 끝나면 다시
-        if "Could not set lock" in error or "Conflicting lock" in error:
+    if error is not None:
+        # DuckDB 잠금은 Neo4j 문제가 아니다: 쓰는 run(relations·rag_index 등)이 돌고 있으면 읽기 전용 연결도 막힌다 (CLAUDE.md). 끝나면 다시.
+        # 판정은 duckdb_store.is_lock_error 하나로 (문자열 비교를 따로 두지 않는다)
+        if is_lock_error(error):
             out.append("  DuckDB가 쓰는 중(위 작업 중 STARTED인 것) — 끝난 뒤 다시 보면 된다")
         else:
-            out.append(f"  Neo4j 연결 안 됨 — {error}  (docker compose up -d 뒤 다시)")
+            out.append(f"  Neo4j 연결 안 됨 — {type(error).__name__}: {str(error)[:100]}  (docker compose up -d 뒤 다시)")
         return "\n".join(out)
     d, n = chunk_stats["duckdb"], chunk_stats["neo4j"]
     ok = d["documents"] == n["documents"] and d["chunks_with_embedding"] == n["chunks"] == n["rels"]
@@ -174,7 +177,7 @@ def main(argv=None) -> int:
                 rs = relation_stats(con, driver, database=s.database)
             print(render_sync(cs, rs, None))
         except Exception as e:  # noqa: BLE001 — Neo4j가 꺼져 있는 것은 운영 상태의 일부라 보고하고 끝낸다
-            print(render_sync(None, None, f"{type(e).__name__}: {str(e)[:100]}"))
+            print(render_sync(None, None, e))
     return 0
 
 

@@ -98,14 +98,19 @@ def parse_appointed(text: str | None) -> tuple[date | None, str | None]:
         return None, None
 
 
+def _cell(row: list[str], cols: dict[str, int], key: str) -> str | None:
+    """열 이름(cols의 키)으로 행의 칸을 꺼내 공백을 정리한다. 열이 없거나 칸이 비면 None."""
+    i = cols.get(key)
+    return " ".join(row[i].split()) if i is not None and i < len(row) and row[i] else None
+
+
 def parse_rows(table: dict, cols: dict[str, int]) -> list[dict]:
     """데이터 행 → 이름·겸직 회사·직위·선임·상근. 이름이나 회사가 비어 있거나 '-'면 건너뛴다 (합계·빈 줄)."""
     rows = table.get("rows") or []
     out = []
     for r in rows[int(table.get("header_rows") or 0):]:
         def cell(key: str) -> str | None:
-            i = cols.get(key)
-            return " ".join(r[i].split()) if i is not None and i < len(r) and r[i] else None
+            return _cell(r, cols, key)
         nm, target = cell("nm"), cell("target")
         if not nm or not target or nm == "-" or target == "-":
             continue
