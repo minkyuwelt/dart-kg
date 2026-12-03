@@ -19,6 +19,9 @@ Dagster 자산은 이 함수들을 호출만 한다. 그래서 같은 작업을 
     # 한 공시의 원문 ZIP 저장 (API 1건, Phase 3). 저장 후 형식 확인: python -m src.loaders.documents inspect <rcept_no>
     python -m src.loaders.collect document 20240318000xxx
 
+    # 한 회사의 한 보고서 재무제표(연결 CFS + 별도 OFS) 원본 저장 + financial_account 적재 (API 2건, 0015)
+    python -m src.loaders.collect financials 00547583 2025 11011
+
 Dagster가 도는 중에는 DuckDB 쓰기 잠금이 겹치므로 CLI를 함께 실행하지 않는다.
 """
 
@@ -30,10 +33,12 @@ from src.collectors.corp_code import download_corp_code_xml, get_api_key, parse_
 from src.collectors.dart_client import DartApiError
 from src.collectors.disclosure_list import fetch_disclosures, make_request_key, parse_disclosures
 from src.collectors.document import fetch_document
+from src.collectors.financial import FS_DIVS, fetch_financial_statements
 from src.collectors.investment import fetch_investments
 from src.collectors.report_detail import ENDPOINTS, fetch_report_detail
 from src.loaders.documents import save_document, save_missing_document
 from src.loaders.duckdb_store import connect, save_raw, upsert_corps, upsert_disclosures
+from src.loaders.financials import normalize_rows, upsert_financial_accounts
 from src.loaders.investments import rebuild_investments
 
 
@@ -137,6 +142,39 @@ def collect_document(con: duckdb.DuckDBPyConnection, api_key: str, rcept_no: str
     return {"api_calls": 1, **save_document(con, rcept_no, zip_bytes)}
 
 
+def collect_financials(con: duckdb.DuckDBPyConnection, api_key: str, corp_code: str, bsns_year: str, reprt_code: str) -> dict:
+    """한 회사의 한 정기보고서 재무제표를 연결(CFS)·별도(OFS) 2건 받아 원본에 저장하고 financial_account에 넣는다. API 2건 (0015).
+
+    원본 request_key는 collect_report_details와 같은 이유로 요청 파라미터 + 응답의 rcept_no다 (정정본이 원본을 덮어쓰지 않게).
+    013(데이터 없음)은 행이 없는 것이 맞으므로 원본만 남기고 표에는 넣지 않는다. 원본 저장과 표 적재는 한 트랜잭션.
+    """
+    params = {"corp_code": corp_code, "bsns_year": bsns_year, "reprt_code": reprt_code}
+    pages = {fs_div: fetch_financial_statements(api_key, corp_code, bsns_year, reprt_code, fs_div) for fs_div in FS_DIVS}
+    rcept_nos, rows_by_div = set(), {}
+    con.begin()
+    try:
+        for fs_div, p in pages.items():
+            items = p.body.get("list") or []
+            rcept_no = items[0].get("rcept_no") if items else None
+            key = make_request_key({**params, "fs_div": fs_div, "rcept_no": rcept_no}) if rcept_no else p.request_key
+            if rcept_no:
+                rcept_nos.add(rcept_no)
+            save_raw(con, p.endpoint, key, p.body)
+            rows_by_div[fs_div] = upsert_financial_accounts(con, normalize_rows(p.body, fs_div))
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    statuses = {fs_div: p.body.get("status") for fs_div, p in pages.items()}
+    return {
+        "api_calls": len(pages),
+        "statuses": statuses,
+        "no_data": sum(s == "013" for s in statuses.values()),
+        "rows": rows_by_div,
+        "rcept_no": ", ".join(sorted(rcept_nos)) or None,
+    }
+
+
 def main(argv: list[str]) -> None:
     usage = (
         "사용법: python -m src.loaders.collect corps"
@@ -144,6 +182,7 @@ def main(argv: list[str]) -> None:
         " | investments <bsns_year> <corp_code> [<corp_code> ...]"
         " | report_details <corp_code> <bsns_year> <reprt_code>"
         " | document <rcept_no>"
+        " | financials <corp_code> <bsns_year> <reprt_code>"
     )
     if not argv:
         sys.exit(usage)
@@ -159,6 +198,8 @@ def main(argv: list[str]) -> None:
             print(collect_report_details(con, api_key, *argv[1:]))
         elif argv[0] == "document" and len(argv) == 2:
             print(collect_document(con, api_key, argv[1]))
+        elif argv[0] == "financials" and len(argv) == 4:
+            print(collect_financials(con, api_key, *argv[1:]))
         else:
             sys.exit(usage)
 

@@ -43,9 +43,13 @@ from src.pipeline.definitions import (
 
 
 def plan_partitions(
-    instance: dg.DagsterInstance, con: duckdb.DuckDBPyConnection, from_year: int, corps: list[str] | None
+    instance: dg.DagsterInstance, con: duckdb.DuckDBPyConnection, from_year: int, corps: list[str] | None,
+    asset: dg.AssetsDefinition = report_details, reprt_codes: tuple[str, ...] | None = None,
 ) -> list[dg.MultiPartitionKey]:
-    """백필할 파티션. disclosure 목록에 있는 정기보고서만, 완료된 것은 제외, 최근 보고서가 먼저."""
+    """백필할 파티션. disclosure 목록에 있는 정기보고서만, 완료된 것은 제외, 최근 보고서가 먼저.
+
+    asset은 "완료"를 어느 자산의 실행 기록으로 보는가 (기본 report_details. backfill_financials는 financials).
+    reprt_codes를 주면 그 보고서 종류만 (financials: 사업보고서만, 0015)."""
     targets = target_codes_from_instance(instance)
     if targets is None:
         raise SystemExit("target_corps 실행 기록이 없습니다. 먼저 targets_job(또는 target_corps)을 실행하세요.")
@@ -54,11 +58,11 @@ def plan_partitions(
         codes = [c for c in codes if c in set(corps)]
 
     valid_reports = set(report_partitions.get_partition_keys())
-    done = set(instance.get_materialized_partitions(report_details.key))
+    done = set(instance.get_materialized_partitions(asset.key))
     keys = []
     for corp_code in codes:
         reports = {report_partition_key(r["bsns_year"], r["reprt_code"]) for r in periodic_reports_of(con, corp_code)
-                   if int(r["bsns_year"]) >= from_year}
+                   if int(r["bsns_year"]) >= from_year and (reprt_codes is None or r["reprt_code"] in reprt_codes)}
         for report in sorted(reports & valid_reports, reverse=True):
             key = dg.MultiPartitionKey({"corp": corp_code, "report": report})
             if str(key) not in done:

@@ -41,13 +41,14 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 | sj_div, sj_nm | 재무제표 종류 코드·이름 (BS 재무상태표, IS 손익계산서, CIS 포괄손익계산서, CF 현금흐름표, SCE 자본변동표) | KB금융은 IS가 없고 CIS만 있다(BS 41·CIS 55·CF 80·SCE 96행 = 272행). 당기순이익은 CIS에서 읽는다 |
 | account_id | 표준 계정 ID (`ifrs-full_…` 또는 DART 확장 `dart_…`). 표준에 없는 계정은 `-표준계정코드 미사용-`(KB 272행 중 21행) | 비율 계산은 이 칸으로만 한다 |
 | account_nm, account_detail | 회사가 적은 계정 이름, 세부 | 사람이 읽는 용도. 자본변동표(SCE)는 표의 열(자본금·이익잉여금·비지배지분…)이 `account_detail`에 `자본 [구성요소]|지배주주 지분|자본금` 꼴로 들어가, **같은 account_id가 열 수만큼 반복**된다(자본총계 9행) |
-| thstrm_nm, thstrm_amount | 당기 이름(`제 21 기`)·금액(원 단위 문자열) | 칸 이름이 `_amt`가 아니라 `_amount`다. 금액은 BIGINT로. 빈 문자열은 NULL(KB 272행 중 7행) |
+| thstrm_nm, thstrm_amount | 당기 이름(`제 21 기`)·금액(원 단위 문자열) | 칸 이름이 `_amt`가 아니라 `_amount`다. 금액은 BIGINT로. 빈 문자열은 NULL(KB 272행 중 당기 7·전기 3·전전기 7) |
 | frmtrm_nm, frmtrm_amount, bfefrmtrm_nm, bfefrmtrm_amount | 전기·전전기 | 같은 보고서에 3년치가 온다. **같은 연도의 값은 그 연도 보고서의 당기 값을 우선**하고, 전기·전전기는 그 보고서가 없을 때만 쓴다(정정·재작성이 있을 수 있어 가장 최근 보고서가 아니라 **그 연도의 보고서**를 기준으로 한다 — 0005 "공시가 준 값") |
-| ord | 응답 순서 | 표를 공시 순서로 보여 줄 때 |
+| ord | 공시의 표 안 행 번호 | 표를 공시 순서로 보여 줄 때. 자본변동표에서는 열이 달라도 반복된다 |
+| row_seq | 응답 안 순서(0부터) | 기본키용. 적재기가 붙인다 |
 | currency | 통화 (KRW) | |
 | stlm_dt | 결산 기준일 = `bsns_year`-12-31 | 0005의 스냅샷 기준일 칸과 같은 뜻 |
 
-- 기본키: `(rcept_no, fs_div, sj_div, account_id, ord)`. `-표준계정코드 미사용-`과 자본변동표의 반복 때문에 `ord`가 있어야 한 행이 정해진다.
+- 기본키: `(rcept_no, fs_div, row_seq)`. `row_seq`는 응답 안 순서(0부터, 출자 표 `investment.row_seq`와 같은 방식). 처음에는 `(…, sj_div, account_id, ord)`로 잡았는데, 자본변동표에서는 `ord`가 표의 **행** 번호라 열(자본금·이익잉여금…)이 달라도 같은 값이 반복돼 KB 2025 CFS 96행이 겹쳤다(2026-12-03 적재 테스트에서 발견 → 바로잡음).
 - 멱등: `INSERT ... ON CONFLICT DO UPDATE`. 정정본은 rcept_no가 다르니 새 행으로 들어오고, 같은 (corp_code, bsns_year, reprt_code, fs_div)에서 **가장 큰 rcept_no만 유효**로 본다(뷰에서 고른다). `superseded_by`를 따로 두지 않는 것은 이 표가 관계가 아니라 스냅샷 숫자여서 "닫는다"는 개념이 없기 때문이다.
 - 분기용 칸은 포괄손익계산서(CIS) 행의 `thstrm_add_amount`(당기 누적) 하나뿐이고, 사업보고서에서는 빈 값이다. 1차 표에는 넣지 않는다(원본은 raw_api_response에 남는다). 분기를 넣게 되면 CREATE에 더한다(schema.sql 머리의 규칙).
 
@@ -81,7 +82,7 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 |---|---|---|
 | 1 | 이 문서 + fixture `tests/fixtures/fnlttSinglAcntAll_kb_2025_cfs.json`(KB금융 2025 사업보고서 연결, 272행) | 끝남(2026-12-03): 사업보고서 없는 회사 28곳, fixture 저장 |
 | 2 | 수집기 `src/collectors/financial.py` + fixture 기반 테스트 | — |
-| 3 | `sql/schema.sql`의 `financial_account` + 적재기 `src/loaders/financials.py` + Dagster 자산(10:45 정기보고서 주요정보 다음) + 백필 | 310건 백필, `schema_diff.py`로 칸 확인 |
+| 3 | `sql/schema.sql`의 `financial_account` + 적재기 `src/loaders/financials.py` + Dagster 자산 `financials`(10:50, 주요정보 다음) + 백필 `src/pipeline/backfill_financials.py` | 310건 백필, `schema_diff.py`로 칸 확인 |
 | 4 | `financial_ratio` 뷰 + API + 회사 페이지 표 + 라우터 T5 + 평가 질문 | 평가 돌리기 |
 
 ## 확인한 것 (2026-12-03, 노트북에서 KB금융 2025 사업보고서 연결 1건)

@@ -48,7 +48,7 @@ DART 공시를 자동으로 모아 **기업·주주·임원 관계를 지식그�
 
 단계를 자르는 기준은 **"다시 만들 수 있는가"**입니다. 원본(1)은 API 한도 때문에 한 번 받으면 지키고, 그 아래(2)(3)는 코드만으로 다시 만들 수 있어야 합니다. 그래서 노트북을 반납해 DuckDB 파일을 잃어도 하루(약 6,600건)면 복구됩니다.
 
-매일 운영은 Dagster 스케줄 7개가 맡습니다(코드에서 기본 켜짐). 10:00 대상 목록 확인 → 10:05 이번 달 공시 목록 → 10:45 새 접수번호가 있는 정기보고서의 주요정보(이미 처리한 접수번호는 건너뜀, 정정본은 다시) → 11:00 그 보고서의 원문 → 11:30 관계 테이블 재생성 → 11:45 관계 그래프(Neo4j) → 12:00 원문 색인(파싱·청킹·임베딩·Neo4j). 조건은 그 시각에 `dagster dev`가 떠 있는 것입니다(노트북은 보통 09:30에 켜므로 그 뒤로 두었습니다). 꺼져 있던 날은 다음에 켜진 날 놓친 평가 중 가장 최근 하나를 따라잡는데, 그때는 7개가 한꺼번에 평가되어 정기보고서 주요정보·원문은 하루 늦게 들어옵니다. 아침 루틴: ① Docker Desktop이 알아서 띄운 Neo4j 컨테이너는 `data/neo4j/`가 안 붙은 빈 DB일 수 있으므로 `docker compose down && docker compose up -d`로 내렸다 올린다(`up -d`만 치면 "Running"만 찍고 그대로다. `-v`는 절대 붙이지 않는다) → ② `DAGSTER_HOME=$PWD/dagster_home dagster dev -m src.pipeline.definitions`(`-m`을 빼면 Usage 안내만 뜨고 꺼진다) → ③ 다른 터미널에서 `DAGSTER_HOME=$PWD/dagster_home python -m src.pipeline.status`(스케줄·작업·자산 마지막 실행과 DuckDB ↔ Neo4j 수 한 장. Neo4j가 0이면 ①로).
+매일 운영은 Dagster 스케줄 8개가 맡습니다(코드에서 기본 켜짐). 10:00 대상 목록 확인 → 10:05 이번 달 공시 목록 → 10:45 새 접수번호가 있는 정기보고서의 주요정보(이미 처리한 접수번호는 건너뜀, 정정본은 다시) → 10:50 새 사업보고서의 재무제표(연결·별도, [0015](docs/decisions/0015-financial-statements.md)) → 11:00 그 보고서의 원문 → 11:30 관계 테이블 재생성 → 11:45 관계 그래프(Neo4j) → 12:00 원문 색인(파싱·청킹·임베딩·Neo4j). 조건은 그 시각에 `dagster dev`가 떠 있는 것입니다(노트북은 보통 09:30에 켜므로 그 뒤로 두었습니다). 꺼져 있던 날은 다음에 켜진 날 놓친 평가 중 가장 최근 하나를 따라잡는데, 그때는 8개가 한꺼번에 평가되어 정기보고서 주요정보·원문은 하루 늦게 들어옵니다. 아침 루틴: ① Docker Desktop이 알아서 띄운 Neo4j 컨테이너는 `data/neo4j/`가 안 붙은 빈 DB일 수 있으므로 `docker compose down && docker compose up -d`로 내렸다 올린다(`up -d`만 치면 "Running"만 찍고 그대로다. `-v`는 절대 붙이지 않는다) → ② `DAGSTER_HOME=$PWD/dagster_home dagster dev -m src.pipeline.definitions`(`-m`을 빼면 Usage 안내만 뜨고 꺼진다) → ③ 다른 터미널에서 `DAGSTER_HOME=$PWD/dagster_home python -m src.pipeline.status`(스케줄·작업·자산 마지막 실행과 DuckDB ↔ Neo4j 수 한 장. Neo4j가 0이면 ①로).
 
 ## 내 역할
 
@@ -235,7 +235,7 @@ corp_codes ─▶ holding_investments ─▶ target_corps ─▶ disclosures
 
    2026-11-23 실제 실행: 4,189개 파티션, API 호출 4,661건(페이지 넘김 포함), 공시 86,893건, 약 29.0분. 완료한 파티션은 Dagster에 기록되므로 중간에 멈춰도 다시 실행하면 이어서 합니다. `--from`, `--to`, `--corp`로 범위를 좁힐 수 있고, `--max-calls`(기본 8,000) 또는 DART 한도 초과 응답에서 멈춥니다.
 
-4. **매일 수집** — 스케줄은 코드에서 기본 켜짐이라(`SCHEDULE_DEFAULT`) `dagster dev`를 켜면 함께 켜집니다(화면 Automation에서 끌 수 있음). 매일 아침 `DAGSTER_HOME=$PWD/dagster_home python -m src.pipeline.status`로 스케줄 7개가 켜져 있고 어제 평가됐는지, 작업·자산의 마지막 실행, DuckDB ↔ Neo4j 수를 한 장으로 봅니다(읽기만, API 0건). `daily_disclosures`는 매일 10:05에 이번 달 파티션을 다시 수집합니다(하루 59건, 매달 1~7일은 지난달까지 118건). `targets_freshness`는 매일 06:30에 수집 대상이 최신 사업보고서 기준인지 확인하고, 기준 연도가 바뀌었을 때만(보통 4월 1일, API 5건) `targets_job`을 실행합니다. 노트북이 꺼져 있던 날이 있어도 다음에 켜진 날 따라잡습니다. 스케줄은 `dagster dev`가 떠 있을 때만 동작합니다.
+4. **매일 수집** — 스케줄은 코드에서 기본 켜짐이라(`SCHEDULE_DEFAULT`) `dagster dev`를 켜면 함께 켜집니다(화면 Automation에서 끌 수 있음). 매일 아침 `DAGSTER_HOME=$PWD/dagster_home python -m src.pipeline.status`로 스케줄 8개가 켜져 있고 어제 평가됐는지, 작업·자산의 마지막 실행, DuckDB ↔ Neo4j 수를 한 장으로 봅니다(읽기만, API 0건). `daily_disclosures`는 매일 10:05에 이번 달 파티션을 다시 수집합니다(하루 59건, 매달 1~7일은 지난달까지 118건). `targets_freshness`는 매일 06:30에 수집 대상이 최신 사업보고서 기준인지 확인하고, 기준 연도가 바뀌었을 때만(보통 4월 1일, API 5건) `targets_job`을 실행합니다. 노트북이 꺼져 있던 날이 있어도 다음에 켜진 날 따라잡습니다. 스케줄은 `dagster dev`가 떠 있을 때만 동작합니다.
 
 5. **(Phase 2) 관계 데이터 백필** — 공시 목록 백필이 끝난 뒤 실행합니다. 공시 목록에 있는 정기보고서만 부르므로(사업보고서 제출 30곳 기준 2021년~올해 약 600개 보고서 × 4건 = 약 2,400건) 하루 안에 끝납니다. 끝나면 관계 테이블을 다시 만들고 품질 검사까지 기록합니다. `dagster dev`는 꺼 둔 상태로 실행합니다.
 
@@ -246,6 +246,15 @@ corp_codes ─▶ holding_investments ─▶ target_corps ─▶ disclosures
    ```
 
    이후에는 `daily_report_details`(10:45, 아직 처리하지 않은 접수번호의 정기보고서만 수집 — 매일 다시 받지 않음)·`daily_relations`(11:30, 관계 테이블 재생성)·`daily_graph`(11:45, Neo4j 관계 그래프)가 매일 이어서 합니다(기본 켜짐).
+
+   **재무제표**([0015](docs/decisions/0015-financial-statements.md))도 같은 방식으로 백필합니다. 사업보고서만, 보고서 하나에 연결(CFS)·별도(OFS) 2건이라 31곳 × 2021~2025 ≈ 310건입니다. 끝나면 `PYTHONPATH=. python notebooks/schema_diff.py`로 `financial_account` 표가 코드와 같은 모양인지 봅니다.
+
+   ```bash
+   DAGSTER_HOME=$PWD/dagster_home python -m src.pipeline.backfill_financials --dry-run   # 계획만 (API 호출 없음)
+   DAGSTER_HOME=$PWD/dagster_home python -m src.pipeline.backfill_financials
+   ```
+
+   이후에는 `daily_financials`(10:50, 새 접수번호의 사업보고서만, 보고서당 2건)가 매일 이어서 합니다.
 
 6. **(Phase 2) 관계 데이터 조회** — 관계 테이블(`investment`, `major_shareholder`, `major_shareholder_change`, `executive`)의 행은 "보고서 기준일(`valid_from`)부터 다음 보고서 기준일(`valid_to`)까지 참"입니다. 정정된 행은 `superseded_by`에 정정본 접수번호가 있습니다([0005](docs/decisions/0005-temporal-model.md)). 사람은 `person_id`(이름|생년월|성별, [0006](docs/decisions/0006-person-identity.md))로 묶입니다.
 
