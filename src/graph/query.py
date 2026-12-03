@@ -126,7 +126,8 @@ def _fin_fact(s: StepResult, year: str, label: str, value: int, rcept_no: str, h
     stlm = f"{year}-12-31"
     return {"src": name, "src_key": corp, "rel": "FINANCIAL", "dst": f"{label} ({year} 사업연도)", "dst_key": None, "dst_has_corp_code": False,
             "value": f"{_won(value)} ({how})", "src_corp_code": corp, "dst_corp_code": None,
-            "valid_from": stlm, "valid_to": stlm, "source_rcept_no": rcept_no, "source_table": "financial_account", "template": s.template}
+            "valid_from": stlm, "valid_to": stlm, "source_rcept_no": rcept_no, "source_table": "financial_account", "template": s.template,
+            "evidence_key": f"financial_account:{s.params.get('fs_div_used')}"}   # 근거 섹션은 연결/별도에 따라 (templates.EVIDENCE_SECTIONS)
 
 
 def _financial_facts(s: StepResult) -> list[dict]:
@@ -462,7 +463,7 @@ def evidence(driver, relations: list[dict], limit: int = EVIDENCE_LIMIT, databas
     for r in relations:
         if r["source_rcept_no"] and r["source_rcept_no"] not in rcepts:
             rcepts.append(r["source_rcept_no"])
-        for sec in T.EVIDENCE_SECTIONS.get(r["source_table"], []):
+        for sec in T.EVIDENCE_SECTIONS.get(r.get("evidence_key") or r["source_table"], []):
             if sec not in sections:
                 sections.append(sec)
     if not rcepts:

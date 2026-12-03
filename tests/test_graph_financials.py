@@ -5,7 +5,7 @@
 2) 실행: 공시 숫자는 관계 표 행(FINANCIAL, 근거 접수번호), 비율은 파생 값(규칙 문구, ROE 분자 표시), 판정 없음 줄
 3) 표에 없는 연도는 다음 해 보고서의 전기 칸으로 숫자를 채우고, 비율은 "자료에 없음"으로 적는다
 4) 지주는 연결이 기본, 질문이 별도를 말했는데 별도가 없으면 연결로 하고 그 사실을 적는다. 숫자가 없는 회사는 안내 한 줄
-5) 근거 조각은 그 사업보고서의 재무 절(T8에 rcept·섹션이 넘어간다)
+5) 근거 조각은 그 사업보고서에서 숫자가 나온 표 — 연결이면 연결 재무상태표·포괄손익계산서, 별도면 별도 표 (T8에 rcept·섹션이 넘어간다)
 """
 
 from datetime import date
@@ -50,6 +50,9 @@ class GraphFinancialsTest(TempDuckDBTestCase):
         self.assertEqual(self.step("하나금융지주의 ROE 추이는?"), {"corp": HANA, "years": None, "fs_div": None})
         self.assertEqual(self.step("하나금융지주 2024년과 2025년 별도 자산총계는?"), {"corp": HANA, "years": ["2024", "2025"], "fs_div": "OFS"})
         self.assertEqual(self.step("하나은행의 재무 건전성은 어떤가?")["corp"], BANK)
+        # 범위는 사이 연도까지 (평가 f004)
+        self.assertEqual(self.step("하나금융지주의 2023년부터 2025년까지 연결 ROE 추이는 어떤가?")["years"], ["2023", "2024", "2025"])
+        self.assertEqual(self.step("하나금융지주 2022~2024년 순이익은?")["years"], ["2022", "2023", "2024"])
         for q in ("하나금융지주가 2025년 사업보고서에서 제시한 2027년 예상 당기순이익은 얼마인가?",
                   "2025년 말 기준 하나은행의 BIS 총자본비율은 몇 %인가?", "하나금융지주의 부채비율은?",
                   "ROE가 가장 높은 금융지주는?"):   # 회사가 없으면 규칙이 고르지 않는다
@@ -74,7 +77,8 @@ class GraphFinancialsTest(TempDuckDBTestCase):
         self.assertIn(R2025, text)
         # 근거 조각: 그 보고서의 재무 절
         self.assertEqual(driver.calls[0]["rcepts"], [R2025])
-        self.assertIn("요약재무정보", driver.calls[0]["sections"])
+        self.assertIn("연결 재무상태표", driver.calls[0]["sections"])   # 숫자가 나온 원본 표 (연결)
+        self.assertNotIn("요약재무정보", driver.calls[0]["sections"])
 
     def test_missing_year_uses_next_report_frmtrm(self):
         ctx = Q.build_context("하나금융지주 2024년 자산총계는?", EvidenceDriver(), self.con, today=TODAY)
@@ -89,3 +93,22 @@ class GraphFinancialsTest(TempDuckDBTestCase):
         empty = Q.build_context("하나은행 ROE는?", EvidenceDriver(), self.con, today=TODAY)
         self.assertEqual(empty.relations, [])
         self.assertIn("재무 숫자가 없습니다", empty.derived[0]["value"])
+
+    def test_evidence_sections_pick_statement_tables(self):
+        # 노트북 조각 경로(2026-12-03, 신한지주·우리은행 사업보고서)로: 연결/별도 근거 섹션이 맞는 표만 고르는지
+        from src.graph.templates import EVIDENCE_SECTIONS
+        paths = {
+            "III. 재무에 관한 사항 > 1. 요약재무정보": None,
+            "III. 재무에 관한 사항 > 2. 연결재무제표 > 2-1. 연결 재무상태표": "CFS",
+            "III. 재무에 관한 사항 > 2. 연결재무제표 > 2-2. 연결 포괄손익계산서": "CFS",
+            "III. 재무에 관한 사항 > 2. 연결재무제표 > 2-3. 연결 자본변동표": None,
+            "III. 재무에 관한 사항 > 4. 재무제표 > 4-1. 재무상태표": "OFS",
+            "III. 재무에 관한 사항 > 4. 재무제표 > 4-2. 포괄손익계산서": "OFS",
+            "III. 재무에 관한 사항 > 4. 재무제표 > 4-4. 현금흐름표": None,
+            "II. 사업의 내용 > 5. 재무건전성 등 기타 참고사항": None,
+        }
+        for div in ("CFS", "OFS"):
+            secs = EVIDENCE_SECTIONS[f"financial_account:{div}"]
+            for path, want in paths.items():
+                self.assertEqual(any(x in path for x in secs), want == div, (div, path))
+
