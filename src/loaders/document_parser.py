@@ -33,8 +33,9 @@
 `TITLE ATOC="Y"`이고, 나머지 130여 개 보고서는 소제목이 그냥 문단 `<P>1. 지배기업의 개요 및 보고주체 : 본문…</P>`,
 `<P>2. 연결재무제표 작성기준 : </P>`, `<P>16. 리스 :(1) 리스 이용자…</P>`다. 그래서 주석 44개가 절 하나(최대 10만 자)로
 뭉쳤다. → "주석" 절 안에서 `N. 제목 :` 모양 문단은 N이 앞 소제목 번호보다 크고 3 이내일 때 하위 절로 연다
-(_Walker.add_paragraph). 콜론 뒤 글은 그 절의 첫 문단. 콜론 없이 본문이 바로 붙은 소제목("44. 보고기간 후 사건연결실체는…")은
-제목 끝을 알 수 없어 앞 절에 남긴다.
+(_Walker.add_paragraph). 콜론 뒤 글은 그 절의 첫 문단. 소제목이 앞 문장과 한 <P>에 붙어 있으면(SPAN 둘) 글 가운데서
+찾아 앞 글은 현재 절에 남긴다. 콜론 없이 본문이 바로 붙은 소제목("44. 보고기간 후 사건연결실체는…")은 제목 끝을 알 수 없어
+앞 절에 남긴다.
 """
 
 import json
@@ -54,8 +55,11 @@ WS_RE = re.compile(r"\s+")
 # "재무제표 주석" 아래 섹션은 양이 많아(제목의 절반 이상) 청킹 실험에서 포함/제외 변수가 된다.
 NOTE_PATH_RE = re.compile(r"재무제표\s*주석")
 # 주석 소제목 문단. `N. 제목 : 본문`(콜론 앞 60자 이내) 또는 콜론 없는 짧은 `N. 제목`(40자 이내). 연도("2024. 12.")는 \d{1,2}에 안 걸린다
-NOTE_HEADING_COLON_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^:：]{1,60}?)\s*[:：]\s*(.*)$", re.S)
-NOTE_HEADING_SHORT_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^:：]{1,40})$")
+# 소제목이 앞 문장과 한 <P>에 붙어 있기도 하다 (SPAN 둘: "…26.4%를 적용하여 측정함.14. 기타자산 :(1) …", 노트북 실측 119626행)
+# → 글 가운데서도 찾는다(search). 제목은 숫자로 시작하지 않고, 번호 앞이 숫자나 "숫자."이면 날짜("2024. 4. 11일에 …(단위:백만원)")라 제외
+NOTE_HEADING_COLON_RE = re.compile(r"(\d{1,2})\s*\.\s*([^\d\s:：][^:：]{0,59}?)\s*[:：]\s*")
+NOTE_HEADING_SHORT_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^\d\s:：][^:：]{0,39})$")
+DATE_BEFORE_RE = re.compile(r"\d\s*\.?\s*$")  # 번호 바로 앞이 이런 모양이면 날짜의 일부
 NOTE_HEADING_GAP = 3  # 앞 소제목 번호와의 허용 간격 (SPAN에 든 소제목을 놓쳐도 다음 것부터 이어 간다)
 
 
@@ -312,15 +316,18 @@ class _Walker:
         if heading is None:
             self.current().paragraphs.append(text)
             return
-        number, title, rest = heading
+        before, number, title, rest = heading
+        if before:
+            self.current().paragraphs.append(before)
         root = self.current() if self.current().note_no is None else self.stack[-2]
         section = self.open(root.depth + 1, title, None, None, None, explicit=False)
         section.note_no = number
         if rest:
             section.paragraphs.append(rest)
 
-    def _note_heading(self, text: str) -> tuple[int, str, str] | None:
-        """현재 절이 주석 뿌리("…주석" 제목의 절)거나 이 규칙으로 연 소제목 절일 때만, 다음 번호의 소제목이면 (번호, 제목, 나머지 글)."""
+    def _note_heading(self, text: str) -> tuple[str, int, str, str] | None:
+        """현재 절이 주석 뿌리("…주석" 제목의 절)거나 이 규칙으로 연 소제목 절일 때만, 다음 번호의 소제목을 찾아
+        (소제목 앞 글, 번호, 제목, 콜론 뒤 글)을 준다. 소제목 앞 글은 현재 절에 남는다."""
         current = self.current()
         if current.note_no is not None:
             prev = current.note_no
@@ -328,14 +335,18 @@ class _Walker:
             prev = 0
         else:
             return None
-        m = NOTE_HEADING_COLON_RE.match(text) or NOTE_HEADING_SHORT_RE.match(text)
-        if not m:
-            return None
-        number = int(m.group(1))
-        if not prev < number <= prev + NOTE_HEADING_GAP:
-            return None
-        rest = m.group(3).strip() if m.lastindex and m.lastindex >= 3 else ""
-        return number, f"{number}. {m.group(2).strip()}", rest
+
+        def next_number(m: re.Match) -> bool:
+            return prev < int(m.group(1)) <= prev + NOTE_HEADING_GAP
+
+        m = NOTE_HEADING_SHORT_RE.match(text)
+        if m and next_number(m):
+            return "", int(m.group(1)), f"{m.group(1)}. {m.group(2).strip()}", ""
+        for m in NOTE_HEADING_COLON_RE.finditer(text):
+            if not next_number(m) or DATE_BEFORE_RE.search(text[:m.start()]):
+                continue
+            return text[:m.start()].strip(), int(m.group(1)), f"{m.group(1)}. {m.group(2).strip()}", text[m.end():].strip()
+        return None
 
     def walk(self, elem: ET.Element, caption: str | None = None, unit: str | None = None) -> None:
         for child in elem:
