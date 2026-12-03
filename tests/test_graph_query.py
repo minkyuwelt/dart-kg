@@ -240,6 +240,26 @@ class GraphQueryTest(TempDuckDBTestCase):
         self.assertEqual(trace["steps"][1]["params"]["corp"], KBH)
         self.assertEqual(trace["rule"], "최대주주 → 그 회사의 임원")
 
+    def test_filing_gap_row_only_for_gap_corp_inside_gap(self):
+        # KB국민카드가 분기보고서 (2024.03) 뒤로 멈춤(0005 규칙 4). 질문 회사·경로 위 회사 중 끊긴 곳만, 기준일이 구간 안일 때만 맨 앞에 한 줄
+        self.con.execute("INSERT INTO filing_gap VALUES (?, DATE '2024-03-31', 'R_GAP', '분기보고서 (2024.03)', DATE '2024-06-30', "
+                         "DATE '2024-08-14', NULL, DATE '2026-03-25', now())", [KBCARD])
+        card, kbh = node(KBCARD, "KB국민카드"), node(KBH, "KB금융지주")
+        driver = lambda: TemplateDriver({"holder_chain": [{"nodes": [card, kbh], "rels": [owns(KBH, 100.0, "R_CARD", "major_shareholder", "msh:1")]}]})
+        ctx = Q.build_context("2025년 3월 31일 기준 KB국민카드 최대주주의 대표이사는 누구인가?", driver(), self.con, today=TODAY)
+        gap = [d for d in ctx.derived if d["rule"] == Q.FILING_GAP_RULE]
+        self.assertEqual([d["subject"] for d in gap], ["KB국민카드"])   # KB금융지주(경로 위)는 끊기지 않음
+        self.assertIs(ctx.derived[0], gap[0])
+        self.assertIn("2024-06-30 이후 관계는 공시로 알 수 없음", gap[0]["value"])
+        self.assertIn("관계가 끝난 것이 아님", Q.to_text(ctx))
+        # 구간 시작 전 날짜면 표가 온전하므로 적지 않는다
+        ctx = Q.build_context("2024년 3월 31일 기준 KB국민카드 최대주주의 대표이사는 누구인가?", driver(), self.con, today=TODAY)
+        self.assertEqual([d for d in ctx.derived if d["rule"] == Q.FILING_GAP_RULE], [])
+        # 다시 낸 뒤 날짜도 적지 않는다
+        self.con.execute("UPDATE filing_gap SET next_period = DATE '2024-12-31'")
+        ctx = Q.build_context("2025년 3월 31일 기준 KB국민카드 최대주주의 대표이사는 누구인가?", driver(), self.con, today=TODAY)
+        self.assertEqual([d for d in ctx.derived if d["rule"] == Q.FILING_GAP_RULE], [])
+
     def test_chain_stops_when_no_corp_holder(self):
         nps = node("name:x:국민연금공단", "국민연금공단", has=False)
         driver = TemplateDriver({"holder_chain": [{"nodes": [node(KBCARD, "KB국민카드"), nps], "rels": [owns(nps["key"], 9.0, "R", "major_shareholder", "m")]}]})

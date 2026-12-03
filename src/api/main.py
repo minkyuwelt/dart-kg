@@ -384,6 +384,8 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
             raise HTTPException(404, f"수집 대상에 없는 corp_code: {corp_code}")
         if page["corp"]["latest_report"]:
             _with_url(page["corp"]["latest_report"])
+        for g in page["corp"]["filing_gaps"]:   # in_filing_gap은 이 목록의 한 원소라 같이 url이 붙는다
+            _with_url(g)
         for key in ("executives", "shareholders", "investments", "concurrent_positions", "stake_history"):
             page[key] = [_with_url(r) for r in page[key]]
         for c in page["concurrent_positions"]:

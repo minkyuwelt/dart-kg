@@ -70,7 +70,45 @@ def corp_overview(con: duckdb.DuckDBPyConnection, corp_code: str) -> dict | None
     reports = periodic_reports_of(con, corp_code)
     last = reports[-1] if reports else None
     row["latest_report"] = {"source_rcept_no": last["rcept_no"], "report_nm": last["report_nm"], "rcept_dt": last["rcept_dt"]} if last else None
+    row["filing_gaps"] = filing_gaps_of(con, corp_code)
     return row
+
+
+def filing_gaps_of(con: duckdb.DuckDBPyConnection, corp_code: str) -> list[dict]:
+    """정기보고서가 끊긴 구간(filing_gap, 0005 규칙 4)을 기준일순으로. 화면과 그래프 답이 같이 쓴다.
+
+    expected_period는 "관계가 끝난 날"이 아니라 "그 뒤로는 공시로 알 수 없다"는 경계다. 이 구간에 걸친 관계 행은
+    expected_period로 닫혀 있으므로, 그 날짜 뒤를 물으면 표가 비어 보인다. 그때 "없음"이 아니라 "모름"이라고 말하려고 쓴다.
+    next_period가 None이면 지금도 멈춘 상태, 값이 있으면 그 기준일 보고서부터 다시 냈다.
+    """
+    gaps = _rows(
+        con,
+        """SELECT last_report_nm, last_period, last_rcept_no AS source_rcept_no, expected_period, deadline, next_period
+           FROM filing_gap WHERE corp_code = ? ORDER BY last_period""",
+        [corp_code],
+    )
+    for g in gaps:   # 화면이 그대로 쓰는 한 줄 (화면에 날짜 계산을 두지 않는다, 0013)
+        g["label"] = filing_gap_label(g)
+    return gaps
+
+
+def _ym(d: date) -> str:
+    return f"{d.year}.{d.month:02d}"
+
+
+def filing_gap_label(gap: dict) -> str:
+    """끊긴 구간 한 줄. 멈춤: '분기보고서 (2024.03) 뒤로 정기보고서 없음'. 다시 냄: '2024.06부터 정기보고서 없음, 2025.12 보고서부터 다시 냄'."""
+    if gap["next_period"] is None:
+        return f"{gap['last_report_nm']} 뒤로 정기보고서 없음"
+    return f"{_ym(gap['expected_period'])}부터 정기보고서 없음, {_ym(gap['next_period'])} 보고서부터 다시 냄"
+
+
+def in_filing_gap(gaps: list[dict], as_of: date) -> dict | None:
+    """as_of 날짜가 끊긴 구간 안이면 그 구간을, 아니면 None. 구간 = [expected_period, next_period) (next_period가 None이면 끝없음)."""
+    for g in gaps:
+        if g["expected_period"] <= as_of and (g["next_period"] is None or as_of < g["next_period"]):
+            return g
+    return None
 
 
 def investments_as_of(con: duckdb.DuckDBPyConnection, corp_code: str, as_of: date) -> list[dict]:
@@ -124,6 +162,8 @@ def corp_page(con: duckdb.DuckDBPyConnection, corp_code: str, as_of: date) -> di
     return {
         "corp": overview,
         "as_of": as_of,
+        # 이 날짜가 정기보고서 없는 기간이면 그 구간 (화면이 "표가 비어도 관계가 끝난 게 아님"을 알린다). 아니면 None
+        "in_filing_gap": in_filing_gap(overview["filing_gaps"], as_of),
         "executives": executives_as_of(con, corp_code, as_of),
         "shareholders": shareholders_as_of(con, corp_code, as_of),
         "investments": investments_as_of(con, corp_code, as_of),
