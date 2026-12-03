@@ -38,9 +38,9 @@ from tests.test_backfill import report_targets
 from tests.test_report_details import disclosure_row
 
 KST = ZoneInfo("Asia/Seoul")
-KB = "00547583"
+HANA = "00547583"
 RCEPT = "20260814004019"
-FIXTURE = Path(__file__).parent / "fixtures" / "fnlttSinglAcntAll_kb_2025_cfs.json"
+FIXTURE = Path(__file__).parent / "fixtures" / "fnlttSinglAcntAll_hana_2025_cfs.json"
 
 
 def fixture() -> dict:
@@ -66,7 +66,7 @@ class NormalizeTest(TempDuckDBTestCase):
         self.assertLess(len({(r["sj_div"], r["account_id"], r["ord"]) for r in rows}), 272)
         assets = next(r for r in rows if r["sj_div"] == "BS" and r["account_id"] == "ifrs-full_Assets")
         self.assertEqual((assets["thstrm_amount"], assets["ord"]), (674_590_676_000_000, int(assets["ord"])))
-        # 빈 문자열 → None (KB 2025 CFS: 당기 7, 전기 3, 전전기 7)
+        # 빈 문자열 → None (하나금융지주 2025 CFS: 당기 7, 전기 3, 전전기 7)
         self.assertEqual([sum(r[k] is None for r in rows) for k in ("thstrm_amount", "frmtrm_amount", "bfefrmtrm_amount")], [7, 3, 7])
 
     def test_no_data_and_bad_fs_div(self):
@@ -75,8 +75,8 @@ class NormalizeTest(TempDuckDBTestCase):
             normalize_rows(fixture(), "ALL")
 
     def test_fs_div_of_key(self):
-        self.assertEqual(fs_div_of_key(make_request_key({"corp_code": KB, "fs_div": "OFS", "rcept_no": RCEPT})), "OFS")
-        self.assertIsNone(fs_div_of_key(make_request_key({"corp_code": KB})))
+        self.assertEqual(fs_div_of_key(make_request_key({"corp_code": HANA, "fs_div": "OFS", "rcept_no": RCEPT})), "OFS")
+        self.assertIsNone(fs_div_of_key(make_request_key({"corp_code": HANA})))
 
 
 class UpsertAndViewTest(TempDuckDBTestCase):
@@ -104,7 +104,7 @@ class UpsertAndViewTest(TempDuckDBTestCase):
 class RebuildTest(TempDuckDBTestCase):
     def test_rebuild_from_raw_keeps_both_fs_divs(self):
         body = fixture()
-        params = {"corp_code": KB, "bsns_year": "2025", "reprt_code": "11011"}
+        params = {"corp_code": HANA, "bsns_year": "2025", "reprt_code": "11011"}
         with connect() as con:
             save_raw(con, ENDPOINT, make_request_key({**params, "fs_div": "CFS", "rcept_no": RCEPT}), body)
             save_raw(con, ENDPOINT, make_request_key({**params, "fs_div": "OFS", "rcept_no": RCEPT}), ofs_like(body))
@@ -128,10 +128,10 @@ class CollectFinancialsTest(TempDuckDBTestCase):
             return ApiPage(ENDPOINT, make_request_key(params), pages[fs_div])
 
         with connect() as con, mock.patch.object(collect, "fetch_financial_statements", side_effect=fake_fetch):
-            stats = collect_financials(con, "KEY", KB, "2025", "11011")
+            stats = collect_financials(con, "KEY", HANA, "2025", "11011")
             self.assertEqual((stats["api_calls"], stats["no_data"], stats["rows"], stats["rcept_no"]), (2, 0, {"CFS": 272, "OFS": 100}, RCEPT))
             keys = sorted(k for (k,) in con.execute("SELECT request_key FROM raw_api_response WHERE endpoint = ?", [ENDPOINT]).fetchall())
-            self.assertEqual(keys, [make_request_key({"corp_code": KB, "bsns_year": "2025", "reprt_code": "11011", "fs_div": d, "rcept_no": RCEPT})
+            self.assertEqual(keys, [make_request_key({"corp_code": HANA, "bsns_year": "2025", "reprt_code": "11011", "fs_div": d, "rcept_no": RCEPT})
                                     for d in ("CFS", "OFS")])
             self.assertEqual(con.execute("SELECT count(*) FROM financial_account").fetchone()[0], 372)
 
@@ -139,7 +139,7 @@ class CollectFinancialsTest(TempDuckDBTestCase):
         no_data = {"status": "013", "message": "조회된 데이타가 없습니다."}
         with connect() as con, mock.patch.object(collect, "fetch_financial_statements",
                                                  side_effect=lambda *a: ApiPage(ENDPOINT, make_request_key({"fs_div": a[-1]}), no_data)):
-            stats = collect_financials(con, "KEY", KB, "2025", "11011")
+            stats = collect_financials(con, "KEY", HANA, "2025", "11011")
             self.assertEqual((stats["no_data"], stats["rcept_no"], stats["rows"]), (2, None, {"CFS": 0, "OFS": 0}))
             self.assertEqual(con.execute("SELECT count(*) FROM raw_api_response WHERE endpoint = ?", [ENDPOINT]).fetchone()[0], 2)
             self.assertEqual(con.execute("SELECT count(*) FROM financial_account").fetchone()[0], 0)
@@ -152,15 +152,15 @@ class FinancialsAssetTest(TempDuckDBTestCase):
     def setUp(self):
         super().setUp()
         self.instance = self.enterContext(dg.instance_for_test())
-        self.instance.add_dynamic_partitions("corp", [KB])
+        self.instance.add_dynamic_partitions("corp", [HANA])
         with connect() as con:
-            con.execute("INSERT INTO corp VALUES (?, 'KB금융', '105560', NULL, now())", [KB])
-            upsert_disclosures(con, [disclosure_row("20260316001292", "사업보고서 (2025.12)", "20260316", corp_code=KB),
-                                     disclosure_row(RCEPT, "[기재정정]사업보고서 (2025.12)", "20260814", corp_code=KB),
-                                     disclosure_row("20250514000100", "분기보고서 (2025.03)", "20250514", corp_code=KB)])
+            con.execute("INSERT INTO corp VALUES (?, '하나금융지주', '086790', NULL, now())", [HANA])
+            upsert_disclosures(con, [disclosure_row("20260316001292", "사업보고서 (2025.12)", "20260316", corp_code=HANA),
+                                     disclosure_row(RCEPT, "[기재정정]사업보고서 (2025.12)", "20260814", corp_code=HANA),
+                                     disclosure_row("20250514000100", "분기보고서 (2025.03)", "20250514", corp_code=HANA)])
 
     def materialize(self, report: str):
-        return dg.materialize([definitions.financials], partition_key=dg.MultiPartitionKey({"corp": KB, "report": report}), instance=self.instance)
+        return dg.materialize([definitions.financials], partition_key=dg.MultiPartitionKey({"corp": HANA, "report": report}), instance=self.instance)
 
     @mock.patch.object(definitions, "collect_financials")
     def test_skips_quarterly_and_unlisted_without_api_calls(self, collect_fn):
@@ -177,7 +177,7 @@ class FinancialsAssetTest(TempDuckDBTestCase):
     def test_collects_annual_report(self, collect_fn):
         result = self.materialize("2025-11011")
         self.assertTrue(result.success)
-        self.assertEqual(collect_fn.call_args.args[2:], (KB, "2025", "11011"))
+        self.assertEqual(collect_fn.call_args.args[2:], (HANA, "2025", "11011"))
         meta = result.asset_materializations_for_node("financials")[0].metadata
         self.assertEqual(meta[definitions.LISTED_RCEPT_NO_METADATA_KEY].value, RCEPT)
         self.assertTrue(meta["rcept_no_matches_listing"].value)
@@ -203,7 +203,7 @@ class DailyFinancialsScheduleTest(TempDuckDBTestCase):
     def setUp(self):
         super().setUp()
         self.instance = self.enterContext(dg.instance_for_test())
-        self.instance.add_dynamic_partitions("corp", [KB])
+        self.instance.add_dynamic_partitions("corp", [HANA])
 
     def evaluate(self, now: datetime):
         ctx = dg.build_schedule_context(instance=self.instance, scheduled_execution_time=now)
@@ -212,16 +212,16 @@ class DailyFinancialsScheduleTest(TempDuckDBTestCase):
     def test_only_annual_reports_become_runs(self):
         now = datetime.now(tz=KST)   # 실행 기록 시각이 '지금'이라 평가 시각도 지금이어야 최근 며칠 안에 든다
         self.instance.report_runless_asset_event(dg.AssetMaterialization(
-            asset_key=definitions.disclosures.key, partition=f"{KB}|2026-03-01",
-            metadata={"corp_code": KB, definitions.PERIODIC_REPORTS_METADATA_KEY: dg.MetadataValue.json({"2025-11011": "20260316001292", "2025-11014": "20251114000001"})},
+            asset_key=definitions.disclosures.key, partition=f"{HANA}|2026-03-01",
+            metadata={"corp_code": HANA, definitions.PERIODIC_REPORTS_METADATA_KEY: dg.MetadataValue.json({"2025-11011": "20260316001292", "2025-11014": "20251114000001"})},
         ))
         with mock.patch("src.loaders.duckdb_store.duckdb.connect", side_effect=AssertionError("스케줄이 DuckDB를 열었다")):
             runs = self.evaluate(now)
-        self.assertEqual([r.partition_key for r in runs], [f"{KB}|2025-11011"])
+        self.assertEqual([r.partition_key for r in runs], [f"{HANA}|2025-11011"])
         self.assertTrue(runs[0].run_key.startswith("financials|"))
         # 처리 기록이 같은 접수번호면 건너뛴다
         self.instance.report_runless_asset_event(dg.AssetMaterialization(
-            asset_key=definitions.financials.key, partition=f"{KB}|2025-11011",
+            asset_key=definitions.financials.key, partition=f"{HANA}|2025-11011",
             metadata={definitions.LISTED_RCEPT_NO_METADATA_KEY: "20260316001292"}))
         self.assertEqual(self.evaluate(now), [])
 
@@ -230,18 +230,18 @@ class BackfillPlanTest(TempDuckDBTestCase):
     def setUp(self):
         super().setUp()
         self.instance = self.enterContext(dg.instance_for_test())
-        self.instance.add_dynamic_partitions("corp", [KB])
-        report_targets(self.instance, [KB])
+        self.instance.add_dynamic_partitions("corp", [HANA])
+        report_targets(self.instance, [HANA])
 
     def test_plans_annual_reports_only_and_skips_done(self):
         with connect() as con:
-            upsert_disclosures(con, [disclosure_row("20260316001292", "사업보고서 (2025.12)", "20260316", corp_code=KB),
-                                     disclosure_row("20250514000100", "분기보고서 (2025.03)", "20250514", corp_code=KB),
-                                     disclosure_row("20250314000100", "사업보고서 (2024.12)", "20250314", corp_code=KB)])
+            upsert_disclosures(con, [disclosure_row("20260316001292", "사업보고서 (2025.12)", "20260316", corp_code=HANA),
+                                     disclosure_row("20250514000100", "분기보고서 (2025.03)", "20250514", corp_code=HANA),
+                                     disclosure_row("20250314000100", "사업보고서 (2024.12)", "20250314", corp_code=HANA)])
             # report_details 완료 기록은 financials 계획에 영향이 없다
-            self.instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=definitions.report_details.key, partition=f"{KB}|2025-11011"))
+            self.instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=definitions.report_details.key, partition=f"{HANA}|2025-11011"))
             keys = [str(k) for k in plan_partitions(self.instance, con, 2021, None, asset=definitions.financials, reprt_codes=definitions.FINANCIAL_REPORT_CODES)]
-            self.assertEqual(keys, [f"{KB}|2025-11011", f"{KB}|2024-11011"])
-            self.instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=definitions.financials.key, partition=f"{KB}|2025-11011"))
+            self.assertEqual(keys, [f"{HANA}|2025-11011", f"{HANA}|2024-11011"])
+            self.instance.report_runless_asset_event(dg.AssetMaterialization(asset_key=definitions.financials.key, partition=f"{HANA}|2025-11011"))
             keys = [str(k) for k in plan_partitions(self.instance, con, 2021, None, asset=definitions.financials, reprt_codes=definitions.FINANCIAL_REPORT_CODES)]
-            self.assertEqual(keys, [f"{KB}|2024-11011"])
+            self.assertEqual(keys, [f"{HANA}|2024-11011"])

@@ -10,7 +10,7 @@
   - 금액 문자열 → 정수는 src/collectors/financial.py의 parse_amount (빈 문자열 → NULL)
   - stlm_dt = bsns_year-12-31 (4대 금융지주와 자회사는 모두 12월 결산, periodic_reports.py와 같은 전제)
   - 멱등: 기본키 (rcept_no, fs_div, row_seq)에 ON CONFLICT DO UPDATE. row_seq는 응답 안 순서(0부터) — (sj_div, account_id, ord)는
-    자본변동표에서 열마다 반복돼(KB 2025 CFS 96행) 한 행을 정하지 못한다(2026-12-03 테스트에서 발견). 정정본은 rcept_no가 달라 새 행이 되고,
+    자본변동표에서 열마다 반복돼(하나금융지주 2025 CFS 96행) 한 행을 정하지 못한다(2026-12-03 테스트에서 발견). 정정본은 rcept_no가 달라 새 행이 되고,
     어느 것이 유효한지는 뷰 financial_account_current가 가장 큰 rcept_no로 고른다
 
     python -m src.loaders.financials rebuild      # 원본에서 표 다시 만들기 (노트북, dagster dev는 꺼 둔 상태로)
