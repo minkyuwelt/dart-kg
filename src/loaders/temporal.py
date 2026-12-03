@@ -78,7 +78,7 @@ def close_snapshot(con: duckdb.DuckDBPyConnection, table: str) -> int:
 
 def close_executive_tenures(con: duckdb.DuckDBPyConnection) -> int:
     """다음 보고서에 없는 임원은 임기만료일이 더 이르면 그 날짜로 닫는다. 보정한 행 수를 돌려준다."""
-    return con.execute(
+    rows = con.execute(
         """
         UPDATE executive SET valid_to = tenure_end_on
         WHERE superseded_by IS NULL AND valid_to IS NOT NULL AND tenure_end_on IS NOT NULL
@@ -90,7 +90,8 @@ def close_executive_tenures(con: duckdb.DuckDBPyConnection) -> int:
           )
         RETURNING 1
         """
-    ).fetchall().__len__()
+    ).fetchall()
+    return len(rows)
 
 
 def chain_changes(con: duckdb.DuckDBPyConnection) -> None:

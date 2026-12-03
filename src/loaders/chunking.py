@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 MAX_CHARS = 1000
 STRATEGIES = ("fixed", "section", "section_path")
@@ -60,7 +60,6 @@ class Chunk:
     text: str                 # 저장·표시용 본문
     embed_text: str           # 임베딩에 넣는 글 (section_path는 앞에 꼬리표)
     table_index: int | None = None  # 표 조각이면 섹션 안 몇 번째 표인지 (0부터)
-    extra: dict = field(default_factory=dict)
 
     @property
     def char_count(self) -> int:

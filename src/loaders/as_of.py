@@ -68,8 +68,8 @@ def corp_overview(con: duckdb.DuckDBPyConnection, corp_code: str) -> dict | None
     row = rows[0]
     # 최신 정기보고서: 접수일이 가장 늦은 사업·반기·분기보고서(정정본 포함, 감사보고서는 제외). 감사보고서만 내는 회사는 None
     reports = periodic_reports_of(con, corp_code)
-    latest = [{"source_rcept_no": r["rcept_no"], "report_nm": r["report_nm"], "rcept_dt": r["rcept_dt"]} for r in reports[-1:]]
-    row["latest_report"] = latest[0] if latest else None
+    last = reports[-1] if reports else None
+    row["latest_report"] = {"source_rcept_no": last["rcept_no"], "report_nm": last["report_nm"], "rcept_dt": last["rcept_dt"]} if last else None
     return row
 
 
