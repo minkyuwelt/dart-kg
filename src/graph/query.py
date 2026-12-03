@@ -483,6 +483,55 @@ def interleave_by_report(recs: list[dict]) -> list[dict]:
     return out
 
 
+FILING_GAP_RULE = "정기보고서 끊김(공시 목록, 0005 규칙 4)"
+
+
+def step_corp_codes(steps: list[StepResult]) -> list[str]:
+    """단계 빈칸(corp·other·corps)과 경로 위 회사 노드(고유번호가 있는 것)의 corp_code. 처음 나온 순서."""
+    out: list[str] = []
+    def add(code):
+        if isinstance(code, str) and code and code not in out:
+            out.append(code)
+    for s in steps:
+        for k in ("corp", "other"):
+            add(s.params.get(k))
+        for c in s.params.get("corps") or []:
+            add(c)
+        for p in s.paths:
+            for n in p.get("nodes", []):
+                if n.get("label") == "Corp" and n.get("has_corp_code"):
+                    add(n.get("key"))
+    return out
+
+
+def filing_gap_rows(con, corp_codes: list[str], as_of: date) -> list[dict]:
+    """질문에 나온 회사 중 기준일에 정기보고서가 끊겨 있던 곳: 파생 값 한 줄씩 (0005 규칙 4).
+
+    끊긴 구간에 걸친 관계 행은 expected_period로 닫혀 있다. 그래서 그 뒤를 물으면 "현재 임원 0행"이 되는데,
+    이것은 "임원이 없다"가 아니라 "공시로 알 수 없다"다. LLM이 둘을 헷갈리지 않게 관계 표 앞에 적는다.
+    구간 시작(expected_period)이 기준일 이후면 그 날짜의 표는 온전하므로 적지 않는다.
+    """
+    if con is None or not corp_codes:
+        return []
+    marks = ", ".join("?" for _ in corp_codes)
+    recs = con.execute(
+        f"""SELECT g.corp_code, coalesce(t.corp_name, c.corp_name, g.corp_code), g.last_report_nm, g.expected_period, g.next_period
+            FROM filing_gap g LEFT JOIN target_corp t USING (corp_code) LEFT JOIN corp c USING (corp_code)
+            WHERE g.corp_code IN ({marks}) AND g.expected_period <= ?
+              AND (g.next_period IS NULL OR g.next_period > ?)
+            ORDER BY g.corp_code, g.expected_period""",
+        [*corp_codes, as_of, as_of],
+    ).fetchall()
+    out = []
+    for _code, name, last_nm, expected, nxt in recs:
+        value = (f"{last_nm}이 마지막 정기보고서. {expected.isoformat()} 이후 관계는 공시로 알 수 없음 — "
+                 f"유효끝이 {expected.isoformat()}인 행은 관계가 끝난 것이 아님")
+        if nxt is not None:
+            value += f" ({nxt.isoformat()} 기준 보고서부터 다시 냄)"
+        out.append({"rule": FILING_GAP_RULE, "subject": name, "value": value, "names": [name]})
+    return out
+
+
 def build_context(question: str, driver, con, today: date | None = None, lineage: list[dict] | None = None,
                   picker=None, database: str = "neo4j") -> GraphContext | None:
     plan = route(question, con, today, lineage, picker)
@@ -490,7 +539,9 @@ def build_context(question: str, driver, con, today: date | None = None, lineage
         return None
     steps = execute(driver, plan, database, con)
     rels = relation_rows(steps)
-    ctx = GraphContext(question, plan, steps, rels[:MAX_RELATION_ROWS], derive(steps), truncated=max(0, len(rels) - MAX_RELATION_ROWS))
+    # 끊긴 구간 줄을 맨 앞에: 파생 값이 MAX_DERIVED_ROWS로 잘려도 남고, LLM이 관계 표보다 먼저 읽는다
+    derived = filing_gap_rows(con, step_corp_codes(steps), plan.as_of) + derive(steps)
+    ctx = GraphContext(question, plan, steps, rels[:MAX_RELATION_ROWS], derived, truncated=max(0, len(rels) - MAX_RELATION_ROWS))
     ctx.evidence = evidence(driver, ctx.relations, database=database)
     return ctx
 

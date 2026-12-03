@@ -214,6 +214,19 @@ export type CorpOverview = {
   stake_pct: number | null;
   stock_code: string | null;
   latest_report: { source_rcept_no: string; report_nm: string; rcept_dt: string; url: string } | null;   // 감사보고서만 내는 회사는 null
+  filing_gaps: FilingGap[];   // 정기보고서가 끊긴 구간 (0005 규칙 4). 대부분의 회사는 빈 목록
+};
+
+// 정기보고서가 끊긴 구간. expected_period부터는 공시로 알 수 없다 — 관계가 끝났다는 뜻이 아니다
+export type FilingGap = {
+  last_report_nm: string;          // 끊기기 전 마지막 정기보고서 (url이 이것)
+  last_period: string;
+  source_rcept_no: string;
+  url: string;
+  expected_period: string;         // 다음에 왔어야 할 보고서 기준일
+  deadline: string;
+  next_period: string | null;      // 다시 낸 첫 보고서 기준일. null = 아직 멈춤
+  label: string;                   // 서버가 만든 한 줄
 };
 
 export type Executive = Ref & {
@@ -272,6 +285,7 @@ export type StakePoint = {
 export type CorpPage = {
   corp: CorpOverview;
   as_of: string;
+  in_filing_gap: FilingGap | null;   // 기준일이 끊긴 구간 안이면 그 구간
   executives: Executive[];
   shareholders: Shareholder[];
   investments: Investment[];

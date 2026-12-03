@@ -109,7 +109,11 @@ function Body({ data, fin, finError }: { data: CorpPage; fin: Financials | null;
           )}
           <div>
             <dt>최신 정기보고서</dt>
-            <dd>{corp.latest_report ? <><a href={corp.latest_report.url} target="_blank" rel="noreferrer">{corp.latest_report.report_nm}</a><span className={s.factSub}> 접수 {corp.latest_report.rcept_dt}</span></> : <span className="muted">없음 — 감사보고서만 내는 회사</span>}</dd>
+            <dd>{corp.latest_report ? <><a href={corp.latest_report.url} target="_blank" rel="noreferrer">{corp.latest_report.report_nm}</a><span className={s.factSub}> 접수 {corp.latest_report.rcept_dt}</span></> : <span className="muted">없음 — 감사보고서만 내는 회사</span>}
+              {corp.filing_gaps.map((g) => (
+                <span key={g.last_period} className={s.factSub}><br />끊김 — <a href={g.url} target="_blank" rel="noreferrer">{g.label}</a></span>
+              ))}
+            </dd>
           </div>
           <div><dt>기준일</dt><dd>{data.as_of}</dd></div>
           <div><dt>고유번호</dt><dd className={s.factMono}>{corp.corp_code}</dd></div>
@@ -120,6 +124,11 @@ function Body({ data, fin, finError }: { data: CorpPage; fin: Financials | null;
             <a key={id} href={`#${id}`} className={counts[id] === 0 ? s.jumpOff : s.jumpOn}>{label} <b>{counts[id]}</b></a>
           ))}
         </nav>
+        {data.in_filing_gap && (
+          <p role="note" className={s.headNote}>
+            {data.as_of}은 정기보고서가 없는 기간({data.in_filing_gap.label})이라, 아래 표가 비어 있거나 모자랍니다. 관계가 끝났다는 뜻이 아닙니다.
+          </p>
+        )}
         {noOwnTable && <p className={s.headNote}>임원·최대주주 표를 내지 않는 회사입니다. 지주 겸직 표의 자리만 있습니다.</p>}
       </header>
 

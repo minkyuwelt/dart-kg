@@ -2,7 +2,8 @@
 
 확인하는 것
 1) /health, /corps, /corps/{code}/executives·shareholders (시점 필터, 생년월 없음, 모르는 회사 404)
-1b) /corps/{code}: 회사 페이지 묶음 — 개요·최신 정기보고서·임원·최대주주·출자·겸직 표 자리·지분 추이, 모든 행에 url, 생년월 없음
+1b) /corps/{code}: 회사 페이지 묶음 — 개요·최신 정기보고서·임원·최대주주·출자·겸직 표 자리·지분 추이, 모든 행에 url, 생년월 없음.
+    정기보고서 끊긴 구간(filing_gaps, 한 줄 label)과 기준일이 그 안인지(in_filing_gap)
 2) /ask: use_llm=false면 검색만, true면 가짜 LLM 답과 인용 표시, 입력 검증(빈 질문 422)
 3) /changes: 변화 리포트 JSON과 요약, since > until 422. /changes/text: 문장 변화(전년 같은 종류 보고서와 절 비교, section 낱말)
 4) /corps/{code}/financials: 연결·별도 행, 지주는 연결이 처음, 비율 소수, 근거 url, 숫자 없으면 note, 모르는 회사 404
@@ -125,6 +126,27 @@ class ApiTest(TempDuckDBTestCase):
                          [("2024-12-31", 100.0, 100, "KB금융"), ("2025-12-31", 100.0, 120, "KB금융")])
         self.assertEqual(bank["executives"], [])
         self.assertEqual(self.client.get("/corps/00000000").status_code, 404)
+
+    def test_corp_page_filing_gaps(self):
+        # 정기보고서 끊김 (0005 규칙 4): 2023.03 뒤 2023.06~2024.09가 비었다가 2024.12부터 다시 냄 + 2025.12 뒤로 멈춤
+        with connect() as con:
+            for last, rcept, nm, expected, deadline, nxt in [
+                ("2023-03-31", R2024, "분기보고서 (2023.03)", "2023-06-30", "2023-08-14", "2024-12-31"),
+                ("2025-12-31", R2025, "사업보고서 (2025.12)", "2026-03-31", "2026-05-15", None),
+            ]:
+                con.execute("INSERT INTO filing_gap VALUES (?, ?, ?, ?, ?, ?, ?, DATE '2026-11-30', now())",
+                            [KB, last, rcept, nm, expected, deadline, nxt])
+        page = self.client.get(f"/corps/{KB}", params={"as_of": "2026-06-30"}).json()
+        gaps = page["corp"]["filing_gaps"]
+        self.assertEqual([g["label"] for g in gaps],
+                         ["2023.06부터 정기보고서 없음, 2024.12 보고서부터 다시 냄", "사업보고서 (2025.12) 뒤로 정기보고서 없음"])
+        self.assertIn("rcpNo=" + R2025, gaps[1]["url"])
+        self.assertEqual(page["in_filing_gap"]["expected_period"], "2026-03-31")   # 멈춘 구간 안
+        # 다시 낸 구간 안(2024-06-30)과 밖(2023-03-31 = 구간 시작 전, 2025-06-30 = 다시 낸 뒤, 2026-03-30 = 멈추기 전)
+        self.assertEqual(self.client.get(f"/corps/{KB}", params={"as_of": "2024-06-30"}).json()["in_filing_gap"]["next_period"], "2024-12-31")
+        for d in ("2023-03-31", "2025-06-30", "2026-03-30"):
+            with self.subTest(as_of=d):
+                self.assertIsNone(self.client.get(f"/corps/{KB}", params={"as_of": d}).json()["in_filing_gap"])
 
     def test_shareholders_as_of(self):
         r = self.client.get(f"/corps/{KB}/shareholders", params={"as_of": "2026-01-15"}).json()
