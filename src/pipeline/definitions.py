@@ -7,6 +7,7 @@
 자산 구성 (화살표는 의존 관계)
     corp_codes ─▶ holding_investments ─▶ target_corps ─▶ disclosures
                                               ├────────▶ report_details ─▶ relations  (Phase 2)
+                                              ├────────▶ financials  (0015 재무제표)
                                               └────────▶ documents ─▶ chunks ─▶ chunk_embeddings ─▶ neo4j_chunks  (Phase 3)
     relations ─▶ neo4j_relations  (Phase 4)
 
@@ -19,6 +20,8 @@
     report_details      : (Phase 2) 한 회사의 한 정기보고서에서 주요정보 4종(출자·최대주주·변동·임원) 원본 저장
                           파티션 = 회사(corp) × 보고서(report: '2025-11011' = 사업연도-보고서종류). API 4건.
                           disclosure 목록에 그 보고서가 없으면 API를 부르지 않고 건너뛴다 (0건)
+    financials          : (0015) 한 회사의 한 사업보고서 재무제표 전체 계정(연결 CFS + 별도 OFS) → raw_api_response + financial_account.
+                          파티션은 report_details와 같은 회사 × 보고서. 목록에 보고서가 없으면 0건, 있으면 API 2건. 스케줄 daily_financials 10:50
     relations           : (Phase 2) 원본 전체에서 investment·major_shareholder·major_shareholder_change·executive·person
                           테이블을 다시 만들고 시간을 닫는다(valid_to·superseded_by, 0005). API 0건
     change_report       : (Phase 3, 0012) 최근 접수된 정기보고서가 임원·최대주주·출자에 만든 변화 → data/reports/changes_날짜.md. API 0건
@@ -62,7 +65,8 @@ from src.graph.load_chunks import stats as neo4j_chunk_stats
 from src.graph.load_relations import build as build_neo4j_relations
 from src.graph.load_relations import stats as neo4j_relation_stats
 from src.loaders.chunks import build_chunks, parsed_rcept_nos, unchunked_rcept_nos
-from src.loaders.collect import collect_corps, collect_disclosures, collect_document, collect_investments, collect_report_details
+from src.loaders.collect import collect_corps, collect_disclosures, collect_document, collect_financials, collect_investments, collect_report_details
+from src.loaders.financials import statements_without_assets
 from src.loaders.documents import missing_documents, missing_documents_of_report, rebuild_sections, target_corp_codes, unparsed_documents
 from src.loaders.duckdb_store import connect, is_lock_error
 from src.loaders.investments import rebuild_investments
@@ -75,6 +79,7 @@ from src.loaders.periodic_reports import (
     split_report_partition_key,
 )
 from src.loaders.relations import rebuild_relations
+from src.loaders.targets import latest_business_report_year, rebuild_target_corps
 from src.pipeline.instance_reads import (
     LOOKBACK_DAYS,
     latest_materialization_time,
@@ -83,7 +88,6 @@ from src.pipeline.instance_reads import (
     recent_materializations,
     sum_recent_metadata,
 )
-from src.loaders.targets import latest_business_report_year, rebuild_target_corps
 from src.rag.embedding import embed_chunks
 from src.reports.changes import build_report, render_markdown, summarize, write_report
 
@@ -146,6 +150,7 @@ TARGET_CODES_METADATA_KEY = "target_codes"          # target_corps: 수집 대�
 PERIODIC_REPORTS_METADATA_KEY = "periodic_reports"  # disclosures: 그 달 정기보고서 키 → 최신 접수번호
 LISTED_RCEPT_NO_METADATA_KEY = "listed_rcept_no"    # report_details·documents: "이 접수번호를 처리했다"
 DOCUMENTS_SAVED_METADATA_KEY = "saved"              # documents: 실제로 저장한 원문 수 (daily_rag_index가 "새 원문이 있었나"로 읽음)
+FINANCIAL_REPORT_CODES = ("11011",)                  # financials: 1차 범위는 사업보고서만 (0015 결정 1). 분기·반기는 다시 판단할 조건에
 
 
 def target_codes_from_instance(instance: dg.DagsterInstance) -> list[str] | None:
@@ -336,6 +341,46 @@ def report_details(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
 @dg.asset(
     group_name="dart",
+    partitions_def=report_detail_partitions,
+    deps=[target_corps],
+    description="(0015) 한 회사의 한 사업보고서 재무제표 전체 계정(연결+별도) 저장·적재. 목록에 보고서가 있을 때만 API 2건.",
+)
+def financials(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    """disclosure 목록에 그 보고서가 있으면 재무제표를 CFS·OFS 2건 받아 원본 저장 + financial_account 적재.
+
+    report_details와 같은 판단(목록에 없으면 0건, 정정본이면 같은 파티션을 다시 돌려 새 rcept_no 행이 생긴다).
+    1차 범위는 사업보고서(11011)만이다 — 분기·반기 파티션은 호출하지 않고 건너뛴다 (0015 결정 1).
+    """
+    keys = context.partition_key.keys_by_dimension
+    corp_code, report = keys["corp"], keys["report"]
+    bsns_year, reprt_code = split_report_partition_key(report)
+
+    with write_connection() as con:
+        corp_name = corp_name_of(con, corp_code)
+        base = {"corp_code": corp_code, "corp_name": corp_name, "report": report}
+        if reprt_code not in FINANCIAL_REPORT_CODES:
+            return dg.MaterializeResult(metadata={**base, "skipped": "1차 범위는 사업보고서만 (0015)", "api_calls": 0})
+        listed = latest_periodic_report(con, corp_code, bsns_year, reprt_code)
+        if listed is None:
+            context.log.info(f"{corp_name}({corp_code}) {report}: 공시 목록에 보고서가 없어 건너뜀")
+            return dg.MaterializeResult(metadata={**base, "skipped": "공시 목록에 보고서 없음", "api_calls": 0})
+        context.log.info(f"{corp_name}({corp_code}) {listed['report_nm']} ({listed['rcept_no']}) 재무제표 수집")
+        stats = collect_financials(con, get_api_key(), corp_code, bsns_year, reprt_code)
+    return dg.MaterializeResult(
+        metadata={**base, LISTED_RCEPT_NO_METADATA_KEY: listed["rcept_no"], "listed_report_nm": listed["report_nm"], **to_metadata(stats),
+                  "rcept_no_matches_listing": stats["rcept_no"] == listed["rcept_no"]}
+    )
+
+
+@dg.asset_check(asset=financials, description="유효한 재무제표(최신 정정본)마다 재무상태표에 자산총계(ifrs-full_Assets)가 있는지 (0015 결정 3의 전제)")
+def financials_have_assets() -> dg.AssetCheckResult:
+    with connect(read_only=True) as con:
+        missing = statements_without_assets(con)
+    return dg.AssetCheckResult(passed=missing == 0, severity=dg.AssetCheckSeverity.WARN, metadata={"statements_without_assets": missing})
+
+
+@dg.asset(
+    group_name="dart",
     deps=[report_details, holding_investments],
     description="(Phase 2) 원본 전체에서 관계 테이블(investment·최대주주·변동·임원·person)을 다시 만들고 시간을 닫는다. API 0건.",
 )
@@ -441,9 +486,9 @@ RELATION_CHECKS = tuple(_relation_check(*spec) for spec in RELATION_CHECK_SPECS)
 relations_source_known, relations_valid_from_sane, relations_intervals_sane, relations_current_unique = RELATION_CHECKS
 
 
-# 스케줄 7개는 코드에서 기본 켜짐: dagster dev를 켜는 순간 함께 켜지고 새 환경에서도 같다. 화면에서 끄면 꺼진 상태가 유지된다.
-# 시각은 노트북을 켜는 시각(보통 09:30) 뒤인 10:00~12:00에 순서대로: 10:00 대상 → 10:05 공시 목록(59 run, 10분쯤) → 10:45 주요정보 → 11:00 원문
-# → 11:30 관계 테이블 → 11:45 그래프 → 12:00 색인. 노트북을 그보다 늦게 켜면 "따라잡기"(놓친 평가 중 가장 최근 하나)로 7개가 같은 시각에 평가되어
+# 스케줄 8개는 코드에서 기본 켜짐: dagster dev를 켜는 순간 함께 켜지고 새 환경에서도 같다. 화면에서 끄면 꺼진 상태가 유지된다.
+# 시각은 노트북을 켜는 시각(보통 09:30) 뒤인 10:00~12:00에 순서대로: 10:00 대상 → 10:05 공시 목록(59 run, 10분쯤) → 10:45 주요정보 → 10:50 재무제표 → 11:00 원문
+# → 11:30 관계 테이블 → 11:45 그래프 → 12:00 색인. 노트북을 그보다 늦게 켜면 "따라잡기"(놓친 평가 중 가장 최근 하나)로 8개가 같은 시각에 평가되어
 # 뒤 단계가 앞 단계의 그날 결과를 못 보고 다음 날 따라잡는다(하루 지연). 왜 기본 켜짐인지와 첫 가동 경과는 docs/devlog/2026-11-27.md "매일 운영 첫 가동".
 SCHEDULE_DEFAULT = dg.DefaultScheduleStatus.RUNNING
 
@@ -453,6 +498,7 @@ targets_job = dg.define_asset_job(
 disclosures_job = dg.define_asset_job("disclosures_job", selection=dg.AssetSelection.assets(disclosures))
 report_details_job = dg.define_asset_job("report_details_job", selection=dg.AssetSelection.assets(report_details))
 relations_job = dg.define_asset_job("relations_job", selection=dg.AssetSelection.assets(relations, change_report))
+financials_job = dg.define_asset_job("financials_job", selection=dg.AssetSelection.assets(financials))
 
 
 @dg.schedule(job=targets_job, cron_schedule="0 10 * * *", execution_timezone="Asia/Seoul", default_status=SCHEDULE_DEFAULT)
@@ -523,17 +569,31 @@ def daily_report_details(context: dg.ScheduleEvaluationContext):
     yield from _runs_for_new_periodic_reports(context, report_details.key, run_prefix="")
 
 
-def _runs_for_new_periodic_reports(context: dg.ScheduleEvaluationContext, asset_key: dg.AssetKey, run_prefix: str):
+@dg.schedule(job=financials_job, cron_schedule="50 10 * * *", execution_timezone="Asia/Seoul", default_status=SCHEDULE_DEFAULT)
+def daily_financials(context: dg.ScheduleEvaluationContext):
+    """매일 10:50(KST), 최근 disclosures가 새로 본 **사업보고서**(정정본 포함) 중 financials가 아직 그 접수번호로 처리하지 않은 것의 재무제표를 받는다.
+
+    daily_report_details와 같은 입력·같은 판단. 분기·반기는 run을 만들지 않는다 (0015 1차 범위). DuckDB는 열지 않는다.
+    평소 API 0건, 사업보고서 접수 시기(3월)에 보고서당 2건.
+    """
+    yield from _runs_for_new_periodic_reports(context, financials.key, run_prefix="financials|", reprt_codes=FINANCIAL_REPORT_CODES)
+
+
+def _runs_for_new_periodic_reports(context: dg.ScheduleEvaluationContext, asset_key: dg.AssetKey, run_prefix: str,
+                                   reprt_codes: tuple[str, ...] | None = None):
     """최근 disclosures 실행 메타데이터(periodic_reports)의 정기보고서 중, 그 자산(asset_key)이 아직 그 접수번호로 돌지 않은 것만 회사 × 보고서 run으로.
 
     report_details(주요정보)와 documents(원문)가 같은 파티션을 쓰므로 둘이 공유한다. run_key 앞에 run_prefix를 붙여 두 스케줄의 run이 구분된다.
     "이미 처리했다"의 판단: 그 파티션의 마지막 자산 실행 기록 메타데이터 `listed_rcept_no`가 목록의 최신 접수번호와 같으면 건너뛴다.
     기록이 없으면(새 보고서, 또는 어제 run이 실패) 돌리고, 접수번호가 다르면(정정본) 다시 돌린다. DuckDB는 열지 않는다.
     옛 메타데이터(접수번호 없는 키 목록)는 접수번호를 모르니 돌린다. 접수번호로 거르는 이유는 devlog 2026-11-27(매일 116 호출이 헛돌던 문제).
+    reprt_codes를 주면 그 보고서 종류만 본다 (financials: 사업보고서만).
     """
     now = context.scheduled_execution_time
     today = now.astimezone(KST).date()
     wanted = wanted_periodic_reports(recent_materializations(context.instance, disclosures.key, now))
+    if reprt_codes is not None:
+        wanted = {k: v for k, v in wanted.items() if split_report_partition_key(k[1])[1] in reprt_codes}
     if not wanted:
         yield dg.SkipReason(f"최근 {LOOKBACK_DAYS}일 공시 수집에서 새 정기보고서가 없습니다.")
         return
@@ -686,7 +746,9 @@ def chunks_cover_parsed() -> dg.AssetCheckResult:
 
 def make_embedder():
     """임베딩 모델을 연다. 모델 로딩(torch, 2GB)은 비싸므로 임베딩할 조각이 있을 때만 부른다. 테스트는 이 함수를 가짜로 바꾼다."""
-    from src.rag.embedding import LocalEmbedder  # torch·sentence-transformers는 노트북에만 설치(requirements-ml.txt)
+    from src.rag.embedding import (
+        LocalEmbedder,  # torch·sentence-transformers는 노트북에만 설치(requirements-ml.txt)
+    )
 
     return LocalEmbedder(RAG_MODEL, fp16=True)
 
@@ -822,12 +884,13 @@ daily_graph = _schedule_after("daily_graph", graph_job, "45 11 * * *", relations
 
 
 defs = dg.Definitions(
-    assets=[corp_codes, holding_investments, target_corps, disclosures, report_details, relations, change_report,
+    assets=[corp_codes, holding_investments, target_corps, disclosures, report_details, financials, relations, change_report,
             documents, chunks, chunk_embeddings, neo4j_chunks, neo4j_relations],
-    asset_checks=[target_corps_complete, disclosure_corp_code_exists, disclosure_rcept_no_format, *RELATION_CHECKS, *RAG_CHECKS,
-                  neo4j_relations_match],
-    jobs=[targets_job, disclosures_job, report_details_job, relations_job, documents_job, rag_index_job, graph_job],
-    schedules=[targets_freshness, daily_disclosures, daily_report_details, daily_relations, daily_documents, daily_rag_index, daily_graph],
+    asset_checks=[target_corps_complete, disclosure_corp_code_exists, disclosure_rcept_no_format, financials_have_assets, *RELATION_CHECKS,
+                  *RAG_CHECKS, neo4j_relations_match],
+    jobs=[targets_job, disclosures_job, report_details_job, financials_job, relations_job, documents_job, rag_index_job, graph_job],
+    schedules=[targets_freshness, daily_disclosures, daily_report_details, daily_financials, daily_relations, daily_documents, daily_rag_index,
+               daily_graph],
     # 한 run 안에서 자산을 동시에 실행하지 않는다 (DuckDB 쓰기는 한 프로세스만)
     executor=dg.in_process_executor,
 )

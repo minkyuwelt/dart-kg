@@ -310,6 +310,36 @@ CREATE TABLE IF NOT EXISTS chunk_embedding (
     PRIMARY KEY (chunk_id, model_name)
 );
 
+-- 재무제표 계정 (단일회사 전체 재무제표 fnlttSinglAcntAll.json, 0015 결정 2). API 응답 한 행 = 표 한 행.
+-- 값은 공시 그대로(원 단위) 두고, 문자열 금액만 정수(BIGINT)로 바꾼다. 빈 금액은 NULL.
+-- rcept_no는 그 보고서의 최신 정정본 번호가 온다. 정정본은 새 행으로 들어오고, 같은 (corp_code, bsns_year, reprt_code, fs_div)에서
+-- 가장 큰 rcept_no만 유효로 보는 일은 뷰 financial_account_current가 한다. 관계가 아니라 스냅샷 숫자라 valid_to·superseded_by는 두지 않는다.
+-- src/loaders/financials.py가 적재하고, raw_api_response에서 통째로 다시 만들 수도 있다 (rebuild).
+CREATE TABLE IF NOT EXISTS financial_account (
+    rcept_no          VARCHAR     NOT NULL,  -- 보고서 접수번호 (최신 정정본)
+    corp_code         VARCHAR     NOT NULL,
+    bsns_year         VARCHAR     NOT NULL,  -- 사업연도
+    reprt_code        VARCHAR     NOT NULL,  -- 11011 사업보고서 (1차 범위는 이것만)
+    fs_div            VARCHAR     NOT NULL,  -- CFS 연결 / OFS 별도 (요청 파라미터. 응답 행에는 없어 요청에서 가져온다)
+    row_seq           INTEGER     NOT NULL,  -- 응답 안에서의 행 순서(0부터). 자본변동표는 (sj_div, account_id, ord)가 열마다 반복돼 이것이 있어야 한 행이 정해진다
+    sj_div            VARCHAR     NOT NULL,  -- BS 재무상태표, IS 손익계산서, CIS 포괄손익계산서, CF 현금흐름표, SCE 자본변동표
+    sj_nm             VARCHAR,
+    account_id        VARCHAR     NOT NULL,  -- ifrs-full_… / dart_… / '-표준계정코드 미사용-'. 비율 계산은 이 칸으로만
+    account_nm        VARCHAR,               -- 회사가 적은 계정 이름 (사람이 읽는 용도)
+    account_detail    VARCHAR,               -- 자본변동표는 열 이름이 '자본 [구성요소]|지배주주 지분|자본금' 꼴로 들어간다
+    thstrm_nm         VARCHAR,               -- 당기 이름 (예: '제 21 기')
+    thstrm_amount     BIGINT,                -- 당기 금액 (원)
+    frmtrm_nm         VARCHAR,
+    frmtrm_amount     BIGINT,                -- 전기 금액
+    bfefrmtrm_nm      VARCHAR,
+    bfefrmtrm_amount  BIGINT,                -- 전전기 금액
+    ord               INTEGER     NOT NULL,  -- 공시의 표 안 행 번호. 자본변동표에서는 열이 달라도 같은 ord가 반복된다 (그래서 기본키가 아니다)
+    currency          VARCHAR,
+    stlm_dt           DATE        NOT NULL,  -- 결산 기준일 = bsns_year-12-31 (0005의 스냅샷 기준일)
+    loaded_at         TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (rcept_no, fs_div, row_seq)
+);
+
 -- ---------------------------------------------------------------------------
 -- 뷰. 표 뒤에 만든다 (CREATE OR REPLACE라 schema.sql을 다시 실행하면 최신 정의로 바뀐다).
 -- 현재 상태 뷰: 아직 유효하고(valid_to NULL) 정정되지 않은(superseded_by NULL) 행만.
@@ -318,3 +348,11 @@ CREATE OR REPLACE VIEW investment_current AS SELECT * FROM investment WHERE vali
 CREATE OR REPLACE VIEW major_shareholder_current AS SELECT * FROM major_shareholder WHERE valid_to IS NULL AND superseded_by IS NULL;
 CREATE OR REPLACE VIEW major_shareholder_change_current AS SELECT * FROM major_shareholder_change WHERE valid_to IS NULL AND superseded_by IS NULL;
 CREATE OR REPLACE VIEW executive_current AS SELECT * FROM executive WHERE valid_to IS NULL AND superseded_by IS NULL;
+-- 재무제표의 유효 행: 같은 (corp_code, bsns_year, reprt_code, fs_div)에서 가장 큰 rcept_no(최신 정정본)의 행만 (0015 결정 2)
+CREATE OR REPLACE VIEW financial_account_current AS
+SELECT * FROM financial_account
+WHERE rcept_no = (
+    SELECT max(f2.rcept_no) FROM financial_account f2
+    WHERE f2.corp_code = financial_account.corp_code AND f2.bsns_year = financial_account.bsns_year
+      AND f2.reprt_code = financial_account.reprt_code AND f2.fs_div = financial_account.fs_div
+);
