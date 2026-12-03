@@ -57,7 +57,7 @@ class ScheduleRowsTest(unittest.TestCase):
 
         text = render(list(rows.values()), [], [], now)
         self.assertIn("daily_relations 스케줄이 꺼져 있다", text)
-        self.assertIn("targets_freshness 스케줄이 꺼져 있다", text)
+        self.assertIn("targets_freshness 스케줄이 한 번도 평가되지 않았다", text)   # "끈 것"이 아니라 dagster dev 재시작 안내
         self.assertIn("daily_rag_index 마지막 평가가 41시간 전", text)
         self.assertIn("daily_documents 마지막 평가가 오류", text)
         self.assertNotIn("daily_disclosures 스케줄", text)

@@ -277,7 +277,7 @@ class FilingGapTest(TempDuckDBTestCase):
                        → 반기보고서 (2024.06) 기한 2024-08-14가 지났다 → 2024-06-30으로 닫는다
         D 계속 내는 회사: 관계 행은 2025-09-30까지만 수집됐지만 공시 목록에 사업보고서 (2025.12)가 있다 → 닫지 않는다
         E 사업보고서만 : 사업보고서 (2024.12)만 낸다. 분기 기준으로 보면 2025.03이 빠진 것 같지만, 이 회사의 다음은 2025.12다
-                       (기한 2026-03-31이 공시 목록의 마지막 접수일 2026-03-25보다 뒤) → 닫지 않는다
+                       (기한 2026-03-31이 이 회사의 마지막 접수일 2025-03-20보다 뒤) → 닫지 않는다
     """
     C, D, E = "00682992", "01015364", "00999999"
     REPORTS = [  # (회사, 사업연도, 보고서종류, 접수번호, 기준일)
@@ -383,6 +383,32 @@ class FilingGapTest(TempDuckDBTestCase):
                                      disclosure("20260310000009", "00888888", "사업보고서 (2025.12)", "20260310")])
             rebuild_relations(con)
         self.assertEqual(self.rows("SELECT count(*) FROM filing_gap WHERE corp_code = '00888888'"), [(0,)])
+
+    def test_years_before_collection_start_are_not_gaps(self):
+        # 하나은행 사례: 공시 목록은 C의 첫 접수일(2024-03-13)부터인데, 그 뒤 낸 정정본으로 2017년 보고서만 들어왔다.
+        # 2018~2023년 보고서는 냈어도 수집 범위 밖이라 보이지 않는다 → 구멍으로 보지 않는다
+        with connect() as con:
+            upsert_disclosures(con, [disclosure("20240401000007", "00777777", "[기재정정]사업보고서 (2017.12)", "20240401"),
+                                     disclosure("20250320000007", "00777777", "사업보고서 (2024.12)", "20250320"),
+                                     disclosure("20260320000007", "00777777", "사업보고서 (2025.12)", "20260320")])
+            rebuild_relations(con)
+        self.assertEqual(self.rows("SELECT count(*) FROM filing_gap WHERE corp_code = '00777777'"), [(0,)])
+
+    def test_corp_with_lagging_collection_is_not_a_gap(self):
+        # KB라이프생명 사례: 다른 회사 공시는 2026-03-25까지 모였지만 이 회사는 2025-08-14 뒤로 아무것도 없다.
+        # 분기보고서 (2025.09) 기한 2025-11-14가 "전체" 마지막 접수일보다는 앞이지만, 이 회사 공시를 거기까지 모았다는
+        # 근거가 없다 → 구멍으로 보지 않는다
+        with connect() as con:
+            upsert_disclosures(con, [disclosure("20250515000006", "00666666", "분기보고서 (2025.03)", "20250515"),
+                                     disclosure("20250814000006", "00666666", "반기보고서 (2025.06)", "20250814")])
+            rebuild_relations(con)
+        self.assertEqual(self.rows("SELECT count(*) FROM filing_gap WHERE corp_code = '00666666'"), [(0,)])
+        # 같은 회사가 기한 뒤에 다른 공시(감사보고서)를 냈다면 정기보고서만 안 낸 것이다 → 구멍
+        with connect() as con:
+            upsert_disclosures(con, [disclosure("20260325000006", "00666666", "감사보고서 (2025.12)", "20260325")])
+            rebuild_relations(con)
+        self.assertEqual(self.rows("SELECT expected_period, checked_through FROM filing_gap WHERE corp_code = '00666666'"),
+                         [(date(2025, 9, 30), date(2026, 3, 25))])
 
     def test_rebuild_is_idempotent(self):
         with connect() as con:
