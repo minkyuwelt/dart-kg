@@ -47,7 +47,7 @@ src/api/           FastAPI — 기존 함수를 HTTP로 감싼다 (0013)
 web/               화면 — Vite + React SPA (0013). API 응답을 그대로 보여 주고 새 로직을 두지 않는다. `cd web && npm run dev`, CI가 lint·build
 sql/schema.sql     DuckDB 테이블 정의
 tests/             오프라인 테스트 (DART API를 호출하지 않음, `python -m unittest discover -s tests -t .`)
-eval/              평가 세트: questions.jsonl(ready 53개), run.py(검색 hit@5·LLM 채점표), routing.py(라우팅 정확도), 질문 초안 도구. 검색 함수는 src/rag/retrievers/에 있고 여기서는 가져다 쓰기만 한다. 정답은 사람이 뷰어에서 확인한 것만
+eval/              평가 세트: questions.jsonl(ready 58개 — 재무 f001~f005는 2026-12-03), run.py(검색 hit@5·LLM 채점표), routing.py(라우팅 정확도), 질문 초안 도구. 검색 함수는 src/rag/retrievers/에 있고 여기서는 가져다 쓰기만 한다. 정답은 사람이 뷰어에서 확인한 것만
 dagster_home/      Dagster 인스턴스 설정 (dagster.yaml만 커밋)
 notebooks/         탐색·실험용
 docs/decisions/    기술 결정 기록 (NNNN-제목.md)
