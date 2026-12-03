@@ -8,7 +8,6 @@ import duckdb
 
 from src.rag.retrievers.base import BaseRetriever
 from src.rag.retrievers.hit import Hit
-from src.rag.retrievers.filters import guess_corp_code
 from src.rag.embedding import Embedder
 from src.rag.rerank import Reranker, rerank
 
@@ -28,12 +27,11 @@ class DenseRetriever(BaseRetriever):
         qv = self.embedder.encode([question], is_query=True)[0]
         where = "e.model_name = ? AND c.strategy = ?"
         params: list = [qv, self.embedder.name, self.strategy]
-        if self.corp_filter:
-            corp_code = guess_corp_code(self.con, question)
-            if corp_code:
-                where += " AND c.corp_code = ?"
-                params.append(corp_code)
-        n = self.candidates if self.reranker else k
+        corp_code = self.corp_for(question)
+        if corp_code:
+            where += " AND c.corp_code = ?"
+            params.append(corp_code)
+        n = self.fetch_count(k)
         rows = self.con.execute(
             f"""
             SELECT c.rcept_no, c.file_name, c.section_id, c.path, list_cosine_similarity(e.vector, ?::FLOAT[]) AS score, c.text

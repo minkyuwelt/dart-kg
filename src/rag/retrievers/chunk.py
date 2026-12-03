@@ -9,7 +9,6 @@ import duckdb
 
 from src.rag.retrievers.base import BaseRetriever
 from src.rag.retrievers.hit import Hit
-from src.rag.retrievers.filters import guess_corp_code
 from src.rag.retrievers.keyword import tokenize
 from src.rag.rerank import Reranker, rerank
 
@@ -32,12 +31,11 @@ class ChunkKeywordRetriever(BaseRetriever):
         body_score = " + ".join("CASE WHEN contains(embed_text, ?) THEN 1 ELSE 0 END" for _ in terms)
         where = "strategy = ?"
         params: list = list(terms) + list(terms) + [self.strategy]
-        if self.corp_filter:
-            corp_code = guess_corp_code(self.con, question)
-            if corp_code:
-                where += " AND corp_code = ?"
-                params.append(corp_code)
-        n = self.candidates if self.reranker else k
+        corp_code = self.corp_for(question)
+        if corp_code:
+            where += " AND corp_code = ?"
+            params.append(corp_code)
+        n = self.fetch_count(k)
         rows = self.con.execute(
             f"""
             SELECT rcept_no, file_name, section_id, path, score, text

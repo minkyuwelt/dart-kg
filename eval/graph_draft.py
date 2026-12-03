@@ -23,6 +23,7 @@ import re
 import unicodedata
 import sys
 from dataclasses import dataclass, field
+from typing import Callable
 from datetime import date
 from pathlib import Path
 
@@ -170,7 +171,7 @@ def solve(con, spec: Spec, lineage: list[dict], today: date | None = None) -> Dr
     as_of, _ = parse_as_of(spec.question, today)
     mentions = find_corps(con, spec.question, lineage)
     corp = mentions[0].corp_code if mentions else None
-    fn = SOLVERS[spec.solver]
+    fn = SOLVERS[spec.solver].fn
     if corp is None and spec.solver != "shared_outside_holdings":
         return Draft("(회사를 찾지 못함 — 질문의 회사 이름이 DuckDB 사전에 없음)", note="회사 이름 확인 필요")
     return fn(con, corp, as_of, mentions, lineage, spec.question)
@@ -339,11 +340,26 @@ def _person_history(con, corp, as_of, mentions, lineage, question: str = "") -> 
     return d
 
 
-SOLVERS = {
-    "holder_chain": _holder_chain, "holder_then_owned": _holder_then_owned, "holder_then_title": _holder_then_title,
-    "descendants_count": _descendants_count, "indirect_only": _indirect_only, "unresolved_count": _unresolved_count,
-    "lineage": _lineage, "lineage_holders": _lineage_holders, "shared_outside_holdings": _shared_outside_holdings,
-    "shared_in_group": _shared_in_group, "person_history": _person_history,
+@dataclass(frozen=True)
+class Solver:
+    """풀이 하나: SQL로 초안 답을 만드는 함수와, 같은 질문을 그래프 라우터가 받았을 때 골라야 하는 템플릿 순서(0011 결정 4 표).
+    전에는 템플릿 목록이 eval/routing.py에 따로 있어 풀이를 늘리면 두 곳을 고쳐야 했다 (코드 리뷰 B8)."""
+    fn: Callable[..., Draft]
+    templates: list[str]
+
+
+SOLVERS: dict[str, Solver] = {
+    "holder_chain": Solver(_holder_chain, ["holder_chain"]),
+    "holder_then_owned": Solver(_holder_then_owned, ["holder_chain", "descendants"]),
+    "holder_then_title": Solver(_holder_then_title, ["holder_chain", "facts_at"]),
+    "descendants_count": Solver(_descendants_count, ["descendants"]),
+    "indirect_only": Solver(_indirect_only, ["descendants"]),
+    "unresolved_count": Solver(_unresolved_count, ["descendants"]),
+    "lineage": Solver(_lineage, ["corp_lineage"]),
+    "lineage_holders": Solver(_lineage_holders, ["corp_lineage", "facts_at"]),
+    "shared_outside_holdings": Solver(_shared_outside_holdings, ["shared_positions"]),
+    "shared_in_group": Solver(_shared_in_group, ["shared_positions"]),
+    "person_history": Solver(_person_history, ["person_history"]),
 }
 
 

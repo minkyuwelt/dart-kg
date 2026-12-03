@@ -104,7 +104,6 @@ def make_picker(choice: str, llm_mode: bool, retriever_name: str):
 
 def run_with_llm(args, target, llm=None, retriever=None) -> int:
     """검색 + LLM 답을 만들어 채점표(markdown)와 JSON으로 남긴다. 채점은 사람이 한다 (계획 4절: LLM 채점은 사람 채점과 일치율 확인 뒤에만)."""
-    from eval.metrics import score_question as _score
     from src.rag.ask import VIEWER_URL, ask
     from src.rag.llm import OpenAILLM
 
@@ -115,7 +114,7 @@ def run_with_llm(args, target, llm=None, retriever=None) -> int:
                                                 picker=make_picker(args.picker, True, args.retriever))
         for i, q in enumerate(target, 1):
             res = ask(q.question, retriever, llm, args.k, con, neighbors=args.neighbors)
-            sc = _score(res.hits, q.evidence_rcept_no, q.evidence_section, args.k) if q.type != "없음" else {"hit_doc": None}
+            sc = score_question(res.hits, q.evidence_rcept_no, q.evidence_section, args.k) if q.type != "없음" else {"hit_doc": None}
             a = res.answer
             cited = [f"[{n}] {res.labels[n - 1]} {VIEWER_URL.format(rcept_no=h.rcept_no)}" for n, h in res.cited_hits]
             rows.append({"id": q.id, "type": q.type, "question": q.question, "gold": q.answer, "answer": a.text, "citations": a.citations, "cited": cited,

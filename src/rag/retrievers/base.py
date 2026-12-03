@@ -9,10 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import duckdb
+
+from src.graph.names import guess_corp_code
 from src.rag.retrievers.hit import Hit
 
 if TYPE_CHECKING:
     from src.graph.query import GraphContext
+    from src.rag.rerank import Reranker
 
 
 @dataclass
@@ -28,6 +32,19 @@ class BaseRetriever:
 
     name: str = ""
     section_words: set[str] | None = None
+    # 회사 필터·재순위는 검색기마다 같은 분기였다 (코드 리뷰 B8). 쓰는 검색기가 __init__에서 채운다
+    con: duckdb.DuckDBPyConnection | None = None
+    corp_filter: bool = False
+    reranker: Reranker | None = None
+    candidates: int = 30
+
+    def corp_for(self, question: str) -> str | None:
+        """회사 필터가 켜져 있고 DuckDB 연결이 있으면 질문의 회사 코드, 아니면 None(필터 없이 검색)."""
+        return guess_corp_code(self.con, question) if (self.corp_filter and self.con is not None) else None
+
+    def fetch_count(self, k: int) -> int:
+        """DB에서 뽑을 줄 수: 재순위를 하면 후보(candidates)만큼 넉넉히, 아니면 k개."""
+        return self.candidates if self.reranker else k
 
     def search(self, question: str, k: int) -> list[Hit]:
         raise NotImplementedError
