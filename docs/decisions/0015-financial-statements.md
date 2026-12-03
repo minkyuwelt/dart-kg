@@ -1,6 +1,6 @@
 # 0015. 재무제표를 숫자 표로 넣고, 비율은 저장하지 않고 계산한다
 
-날짜: 2026-12-03 · 상태: 채택 (1차 범위, 노트북 검증 전) · 관련: 0005 이중 시간축, 0011 결정 3 (사실은 그래프·표, 셈은 코드), 0012 변화 리포트, `docs/plans/usecases.md` 질문 11
+날짜: 2026-12-03 · 상태: 채택 (1차 범위. API 응답 모양은 2026-12-03 노트북에서 KB금융 1건으로 확인) · 관련: 0005 이중 시간축, 0011 결정 3 (사실은 그래프·표, 셈은 코드), 0012 변화 리포트, `docs/plans/usecases.md` 질문 11
 
 ## 요구사항
 
@@ -23,11 +23,11 @@ OpenDART "상장기업 재무정보" 묶음에 재무제표 API가 셋 있다. �
 
 ## 결정 1. 범위와 호출 수
 
-- 대상: `target_corp` 59곳 중 **사업보고서를 내는 회사**. 감사보고서만 내는 자회사(0014에서 본 KB 계열 5곳 등)는 주요정보 API처럼 이 API에도 응답이 없다(status 013 "조회된 데이타가 없습니다" 예상, 미확인). 몇 곳이 빠지는지는 노트북에서 `disclosure`로 세어 이 문서에 적는다.
-- 보고서: 1차는 **사업보고서(11011)만**. 분기·반기는 계정 이름(`thstrm_add_amt` 누적액)이 달라 해석 규칙이 더 필요하고, 질문 11이 묻는 "건전성"은 연 단위로 충분하다. 분기는 "다시 판단할 조건" 아래.
+- 대상: `target_corp` 59곳 중 **사업보고서를 내는 회사 31곳**. 나머지 28곳은 감사보고서만 내서(`disclosure`에 사업보고서가 없음, 2026-12-03 노트북 확인) 주요정보 API처럼 이 API에도 자료가 없다. 회사 페이지에서 이 28곳의 재무 표는 "사업보고서를 내지 않는 회사"로 비워 둔다.
+- 보고서: 1차는 **사업보고서(11011)만**. 분기·반기는 분기 누적액 칸이 더 있어 해석 규칙이 더 필요하고, 질문 11이 묻는 "건전성"은 연 단위로 충분하다. 분기는 "다시 판단할 조건" 아래.
 - 연도: 정기보고서 백필과 같은 `FIRST_REPORT_YEAR` 2021 사업연도부터(0005 백필 범위와 맞춤). 2021~2025 = 5년.
 - 연결/별도: **둘 다** 받는다. 지주는 연결(자회사 포함)이 뜻이 있고, 자회사는 별도만 있는 곳이 많다. 둘 중 하나만 응답이 올 수 있으니 없는 쪽은 빈 결과로 둔다.
-- 호출 수: 최대 59곳 × 5년 × 2(연결·별도) = **590건**. 하루 한도(약 20,000건)의 3%. 사업보고서 없는 회사를 빼면 더 적다. 매년 더해지는 것은 59 × 2 = 118건.
+- 호출 수: 31곳 × 5년 × 2(연결·별도) = **310건**. 하루 한도(약 20,000건)의 1.6%. 매년 더해지는 것은 31 × 2 = 62건. `fs_div`는 필수 파라미터라 연결·별도를 따로 불러야 한다(한 호출에 하나).
 
 ## 결정 2. 표 — `financial_account` (원본 행 그대로)
 
@@ -35,21 +35,21 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 
 | 칸 | 뜻 | 비고 |
 |---|---|---|
-| rcept_no | 보고서 접수번호 | 응답의 값은 최신 정정본(report_detail.py에서 확인한 성질과 같다고 보고, 미확인) |
+| rcept_no | 보고서 접수번호 | **최신 정정본**의 번호가 온다. KB금융 2025 사업보고서는 3월 원본(20260316001292)이 아니라 8월 `[기재정정]`(20260814004019)이 왔다 — report_detail.py와 같은 성질 |
 | corp_code, bsns_year, reprt_code | 요청 파라미터 | |
 | fs_div | CFS(연결) / OFS(별도) | 요청 파라미터 |
-| sj_div, sj_nm | 재무제표 종류 코드·이름 (BS 재무상태표, IS 손익계산서, CIS 포괄손익계산서, CF 현금흐름표, SCE 자본변동표) | |
-| account_id | 표준 계정 ID (예 `ifrs-full_Equity`). 표준에 없는 계정은 `-표준계정코드 미사용-` | 비율 계산은 이 칸으로만 한다 |
-| account_nm, account_detail | 회사가 적은 계정 이름, 세부 | 사람이 읽는 용도 |
-| thstrm_nm, thstrm_amt | 당기 이름(`제 18 기`)·금액 | 금액은 BIGINT. 빈 문자열·`-`는 NULL |
-| frmtrm_nm, frmtrm_amt, bfefrmtrm_nm, bfefrmtrm_amt | 전기·전전기 | 같은 보고서에 3년치가 온다. **같은 연도의 값은 그 연도 보고서의 당기 값을 우선**하고, 전기·전전기는 그 보고서가 없을 때만 쓴다(정정·재작성이 있을 수 있어 가장 최근 보고서가 아니라 **그 연도의 보고서**를 기준으로 한다 — 0005 "공시가 준 값") |
+| sj_div, sj_nm | 재무제표 종류 코드·이름 (BS 재무상태표, IS 손익계산서, CIS 포괄손익계산서, CF 현금흐름표, SCE 자본변동표) | KB금융은 IS가 없고 CIS만 있다(BS 41·CIS 55·CF 80·SCE 96행 = 272행). 당기순이익은 CIS에서 읽는다 |
+| account_id | 표준 계정 ID (`ifrs-full_…` 또는 DART 확장 `dart_…`). 표준에 없는 계정은 `-표준계정코드 미사용-`(KB 272행 중 21행) | 비율 계산은 이 칸으로만 한다 |
+| account_nm, account_detail | 회사가 적은 계정 이름, 세부 | 사람이 읽는 용도. 자본변동표(SCE)는 표의 열(자본금·이익잉여금·비지배지분…)이 `account_detail`에 `자본 [구성요소]|지배주주 지분|자본금` 꼴로 들어가, **같은 account_id가 열 수만큼 반복**된다(자본총계 9행) |
+| thstrm_nm, thstrm_amount | 당기 이름(`제 21 기`)·금액(원 단위 문자열) | 칸 이름이 `_amt`가 아니라 `_amount`다. 금액은 BIGINT로. 빈 문자열은 NULL(KB 272행 중 7행) |
+| frmtrm_nm, frmtrm_amount, bfefrmtrm_nm, bfefrmtrm_amount | 전기·전전기 | 같은 보고서에 3년치가 온다. **같은 연도의 값은 그 연도 보고서의 당기 값을 우선**하고, 전기·전전기는 그 보고서가 없을 때만 쓴다(정정·재작성이 있을 수 있어 가장 최근 보고서가 아니라 **그 연도의 보고서**를 기준으로 한다 — 0005 "공시가 준 값") |
 | ord | 응답 순서 | 표를 공시 순서로 보여 줄 때 |
 | currency | 통화 (KRW) | |
 | stlm_dt | 결산 기준일 = `bsns_year`-12-31 | 0005의 스냅샷 기준일 칸과 같은 뜻 |
 
-- 기본키: `(rcept_no, fs_div, sj_div, account_id, ord)`. `account_id`가 `-표준계정코드 미사용-`으로 여럿 겹칠 수 있어 `ord`를 넣는다.
+- 기본키: `(rcept_no, fs_div, sj_div, account_id, ord)`. `-표준계정코드 미사용-`과 자본변동표의 반복 때문에 `ord`가 있어야 한 행이 정해진다.
 - 멱등: `INSERT ... ON CONFLICT DO UPDATE`. 정정본은 rcept_no가 다르니 새 행으로 들어오고, 같은 (corp_code, bsns_year, reprt_code, fs_div)에서 **가장 큰 rcept_no만 유효**로 본다(뷰에서 고른다). `superseded_by`를 따로 두지 않는 것은 이 표가 관계가 아니라 스냅샷 숫자여서 "닫는다"는 개념이 없기 때문이다.
-- 분기 보고서용 칸(`thstrm_add_amt`, `frmtrm_q_nm`, `frmtrm_q_amt`, `frmtrm_add_amt`)은 1차에서 받지 않으니 **칸을 만들지 않는다**. 분기를 넣게 되면 CREATE에 더한다(schema.sql 머리의 규칙).
+- 사업보고서 응답에는 분기용 칸(누적액 등)이 없다(확인한 17칸이 전부). 분기를 받게 되면 그때 응답을 보고 CREATE에 더한다. 분기를 넣게 되면 CREATE에 더한다(schema.sql 머리의 규칙).
 
 ## 결정 3. 비율은 파생 층 — 뷰로 계산하고 저장하지 않는다
 
@@ -65,7 +65,7 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 | 순이익 증가율 | (당기순이익 − 전기순이익) ÷ |전기순이익| | 전년 대비 |
 | 자산 증가율 | (당기 자산총계 − 전기) ÷ 전기 | 규모 변화 |
 
-- 사용하는 account_id는 `ifrs-full_ProfitLoss`(당기순이익), `ifrs-full_Equity`(자본총계), `ifrs-full_Assets`(자산총계). **지배주주 귀속 순이익**(`ifrs-full_ProfitLossAttributableToOwnersOfParent`)이 있으면 연결 ROE에는 그것을 쓴다(지주 IR 자료의 ROE 정의와 같다). 실제 응답에 이 ID가 그대로 오는지는 **미확인** — 노트북에서 KB금융 1건을 받아 확인한 뒤 수집기 PR에 고정한다.
+- 사용하는 account_id는 `ifrs-full_Assets`(자산총계)·`ifrs-full_Equity`(자본총계)는 **BS에서**, `ifrs-full_ProfitLoss`(당기순이익)는 **CIS(없으면 IS)에서** 읽는다. SCE·CF에도 같은 ID가 있지만 뜻이 다르니(자본변동표의 열, 현금흐름표의 출발값) 쓰지 않는다. **지배주주 귀속 순이익**(`ifrs-full_ProfitLossAttributableToOwnersOfParent`, CIS)이 있으면 연결 ROE에는 그것을 쓴다(지주 IR의 ROE 정의). 네 ID 모두 KB금융 응답에 그 이름으로 있다. 검산: 2025 지배주주 순이익 4.00조 ÷ 평균 자본 (45.6+43.6)/2조 ≈ 9.0%로 KB금융이 발표한 수준과 맞는다.
 - 분모가 0이거나 어느 한 계정이 없으면 **NULL**. 다른 계정으로 대신 채우지 않는다(추측 금지).
 - **넣지 않는 것:** BIS 자기자본비율·NPL 비율·LCR처럼 재무제표가 아니라 감독 규제 보고에 있는 지표(이 API에 없음), 부채비율(금융사에는 뜻이 다름), "건전/위험/양호" 같은 판정. 답과 화면에는 이미 있는 문구 "수치는 공시 그대로이며 투자 판단용이 아닙니다"를 그대로 둔다.
 
@@ -79,23 +79,22 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 
 | 순서 | 내용 | 노트북에서 할 것 |
 |---|---|---|
-| 1 | 이 문서 | 사업보고서 없는 자회사 수 세기, KB금융 2025 사업보고서 연결(CFS) 응답 1건 받아 `tests/fixtures/fnlttSinglAcntAll_kb_2025_cfs.json`에 저장 (키는 응답에 없음) |
+| 1 | 이 문서 + fixture `tests/fixtures/fnlttSinglAcntAll_kb_2025_cfs.json`(KB금융 2025 사업보고서 연결, 272행) | 끝남(2026-12-03): 사업보고서 없는 회사 28곳, fixture 저장 |
 | 2 | 수집기 `src/collectors/financial.py` + fixture 기반 테스트 | — |
-| 3 | `sql/schema.sql`의 `financial_account` + 적재기 `src/loaders/financials.py` + Dagster 자산(10:45 정기보고서 주요정보 다음) + 백필 | 590건 이하 백필, `schema_diff.py`로 칸 확인 |
+| 3 | `sql/schema.sql`의 `financial_account` + 적재기 `src/loaders/financials.py` + Dagster 자산(10:45 정기보고서 주요정보 다음) + 백필 | 310건 백필, `schema_diff.py`로 칸 확인 |
 | 4 | `financial_ratio` 뷰 + API + 회사 페이지 표 + 라우터 T5 + 평가 질문 | 평가 돌리기 |
 
-## 미확인 (노트북에서 1건 받아 보고 고친다)
+## 확인한 것 (2026-12-03, 노트북에서 KB금융 2025 사업보고서 연결 1건)
 
-이 환경에서는 OpenDART 문서 사이트에 닿지 않아 아래는 기억에 의존해 적었다. 1번 PR의 fixture를 받으면 맞는지 보고 이 절을 지운다.
+이 환경에서는 OpenDART 문서 사이트에 닿지 않아 처음 초안은 기억으로 썼고, 실제 응답(`tests/fixtures/fnlttSinglAcntAll_kb_2025_cfs.json`)으로 아래를 바로잡았다.
 
-- `fs_div`가 필수 파라미터인가(연결·별도를 따로 불러야 하는가). 아니면 호출 수가 절반(295건)으로 준다.
-- 응답 칸 이름: `sj_div, sj_nm, account_id, account_nm, account_detail, thstrm_nm, thstrm_amt, frmtrm_nm, frmtrm_amt, bfefrmtrm_nm, bfefrmtrm_amt, ord, currency` (+ 분기용 `thstrm_add_amt` 등).
-- `account_id`에 `ifrs-full_ProfitLoss`·`ifrs-full_Equity`·`ifrs-full_Assets`가 그 이름으로 오는가. 금융사가 `-표준계정코드 미사용-`을 많이 쓰면 비율 계정을 `account_nm` 별명 표로 보조해야 할 수 있다(0014의 열 별명 표와 같은 방식, 추측은 하지 않고 확인한 이름만).
-- 응답의 `rcept_no`가 최신 정정본인가. 사업보고서 없는 회사의 status 코드.
-- 데이터가 2015 사업연도부터인가(2021부터 쓰므로 영향 없음).
+- `fs_div`(CFS/OFS)는 필수. 연결·별도는 호출 2건.
+- 응답 칸 17개: `rcept_no, reprt_code, bsns_year, corp_code, sj_div, sj_nm, account_id, account_nm, account_detail, thstrm_nm, thstrm_amount, frmtrm_nm, frmtrm_amount, bfefrmtrm_nm, bfefrmtrm_amount, ord, currency`. 금액 칸은 `_amount`(초안의 `_amt`는 틀림).
+- 비율용 account_id 네 개가 그 이름으로 있다. 다만 SCE·CF에 같은 ID가 반복되므로 재무제표 종류(sj_div)를 함께 봐야 한다.
+- `rcept_no`는 최신 정정본. 사업보고서를 내지 않는 회사의 status 코드는 아직 보지 않았다(백필 때 `dart_client`의 status 처리 그대로, 013은 빈 결과).
 
 ## 다시 판단할 조건
 
-- 분기·반기 재무제표: 사용자가 분기 추이를 묻는 질문이 평가 세트에 들어올 때. 그때 `thstrm_add_amt`(누적) 해석과 칸 추가.
+- 분기·반기 재무제표: 사용자가 분기 추이를 묻는 질문이 평가 세트에 들어올 때. 그때 분기 응답을 받아 누적액 칸의 뜻을 확인하고 CREATE에 더한다.
 - 비율 추가: 계산에 쓰는 계정이 모두 응답에 있고, 금융사에서 뜻이 있다고 공식 자료(지주 IR 정의)로 확인될 때만.
 - 범위 확장(다른 금융지주·보험·증권, usecases.md 4절): 그때 호출 수는 회사 × 5년 × 2를 다시 계산한다.
