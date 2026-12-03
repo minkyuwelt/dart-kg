@@ -282,8 +282,23 @@ class GraphQueryTest(TempDuckDBTestCase):
         self.assertIn("간접만(2단계", derived["신한펀드"])
         self.assertIn("40.00%", derived["신한펀드"])       # 두 경로 중 큰 값 (100%×40%)
         self.assertIn("국내 공시 대상 아님", derived["신한펀드"])
-        self.assertIn("1단계 2곳, 2단계 1곳 (합계 3곳, corp_code 없음 1곳)", derived[SHH])
+        self.assertIn("1단계 2곳, 2단계 1곳 (합계 3곳, corp_code 없음 1곳)", derived["신한지주"])   # 주어는 고유번호가 아니라 이름
         self.assertNotIn("장부가액 최대", str(ctx.derived))   # 관계에 장부가액이 없으면 그 줄은 없다
+
+    def test_descendants_derive_unknown_pct_is_not_zero(self):
+        # 지분율 없는 출자(pct None)는 "간접 지분율 0.00%"가 아니라 "알 수 없음" — 진짜 0.0%와 구분한다 (2026-12-03)
+        wrh, vc, f1, f2 = node(WRH, "우리금융지주"), node(WRSEC, "우리벤처파트너스"), node("name:x:펀드1", "펀드1", has=False), node("name:x:펀드2", "펀드2", has=False)
+        driver = TemplateDriver({"descendants": [
+            {"nodes": [wrh, vc], "rels": [owns(WRH, 100.0, "R1", "investment", "i1")]},
+            {"nodes": [wrh, vc, f1], "rels": [owns(WRH, 100.0, "R1", "investment", "i1"), owns(WRSEC, None, "R2", "investment", "i2")]},
+            {"nodes": [wrh, vc, f2], "rels": [owns(WRH, 100.0, "R1", "investment", "i1"), owns(WRSEC, 0.0, "R2", "investment", "i3")]},
+        ]})
+        ctx = Q.build_context("2025년 12월 31일 기준 우리금융지주 아래 손자회사까지(2단계) 포함하면 회사는 모두 몇 곳인가?", driver, self.con, today=TODAY)
+        derived = {d["subject"]: d["value"] for d in ctx.derived}
+        self.assertIn("간접 지분율 알 수 없음", derived["펀드1"])
+        self.assertNotIn("0.00%", derived["펀드1"])
+        self.assertIn("간접 지분율 0.00%", derived["펀드2"])   # 진짜 0%는 그대로
+        self.assertIn("합계 3곳", derived["우리금융지주"])
 
     def test_descendants_derive_max_book_value_among_direct(self):
         kbh, bank, card = node(KBH, "KB금융지주"), node(KBBANK, "KB국민은행"), node(KBCARD, "KB국민카드")
@@ -295,6 +310,7 @@ class GraphQueryTest(TempDuckDBTestCase):
         self.assertEqual(ctx.plan.rule, "출자한 회사")
         self.assertEqual(ctx.steps[0].params["depth"], 1)
         rows = {d["rule"]: d["value"] for d in ctx.derived}
+        self.assertEqual({d["rule"]: d["subject"] for d in ctx.derived}["직접 출자 중 장부가액 최대"], "KB금융지주")
         self.assertEqual(rows["직접 출자 중 장부가액 최대"], "KB국민은행 14,821,721,000,000원 (14,821,721백만원, 직접 출자 2곳 중)")
         text = Q.to_text(ctx)
         self.assertLess(text.index("장부가액 최대"), text.index("출발 | 관계"))   # 파생 값이 관계 행보다 앞
