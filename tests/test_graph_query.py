@@ -312,7 +312,15 @@ class GraphQueryTest(TempDuckDBTestCase):
         rows = {d["rule"]: d["value"] for d in ctx.derived}
         self.assertEqual({d["rule"]: d["subject"] for d in ctx.derived}["직접 출자 중 장부가액 최대"], "KB금융지주")
         self.assertEqual(rows["직접 출자 중 장부가액 최대"], "KB국민은행 14,821,721,000,000원 (14,821,721백만원, 직접 출자 2곳 중)")
+        # 화면용(value_label)은 조·억, LLM 맥락(value·to_text)은 원 단위 그대로
+        labels = {d["rule"]: d.get("value_label") for d in ctx.derived}
+        self.assertEqual(labels["직접 출자 중 장부가액 최대"], "KB국민은행 14.82조 원 (직접 출자 2곳 중)")
+        bank_row = next(r for r in ctx.relations if r["dst"] == "KB국민은행")
+        self.assertEqual(bank_row["value"], "100.0%, 장부가액 14,821,721,000,000원")
+        self.assertEqual(bank_row["value_label"], "100.0%, 장부가액 14.82조 원")
         text = Q.to_text(ctx)
+        self.assertIn("14,821,721,000,000원", text)
+        self.assertNotIn("14.82조", text)
         self.assertLess(text.index("장부가액 최대"), text.index("출발 | 관계"))   # 파생 값이 관계 행보다 앞
         text = Q.to_text(ctx)
         self.assertIn("파생 값", text)
@@ -401,6 +409,16 @@ class GraphQueryTest(TempDuckDBTestCase):
         only = Q.GraphRetriever(driver, self.con, today=TODAY)
         self.assertEqual(only.search("주당 현금배당금은?", 2), [])
 
+
+
+class WonLabelTest(unittest.TestCase):
+    def test_won_label_units(self):
+        self.assertEqual(Q.won_label(14_821_513_000_000), "14.82조 원")
+        self.assertEqual(Q.won_label(120_000_000_000), "1,200억 원")
+        self.assertEqual(Q.won_label(350_000_000), "3.5억 원")
+        self.assertEqual(Q.won_label(25_000_000), "2,500만 원")
+        self.assertEqual(Q.won_label(-2_530_000_000_000), "-2.53조 원")
+        self.assertEqual(Q.won_label(5_000), "5,000원")
 
 if __name__ == "__main__":
     unittest.main()

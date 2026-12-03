@@ -103,7 +103,7 @@ class GraphRelationOut(BaseModel):
     rel_label: str                    # 관계 종류의 화면 이름 (src/graph/query.REL_LABELS)
     dst: str
     dst_corp_code: str | None = None
-    value: str
+    value: str                        # 화면용(금액은 조·억, query.won_label). LLM 맥락은 원 단위 그대로라 답의 숫자와 자릿수가 다를 수 있다
     valid_from: str | None
     valid_to: str | None
     source_rcept_no: str | None
@@ -318,11 +318,11 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
             graph = GraphOut(
                 n=result.graph_number, cited=result.graph_cited, trace=g.trace(),
                 relations=[GraphRelationOut(src=r["src"], src_corp_code=page_of(r.get("src_corp_code")), rel=r["rel"], rel_label=REL_LABELS.get(r["rel"], r["rel"]),
-                                            dst=r["dst"], dst_corp_code=page_of(r.get("dst_corp_code")), value=r["value"], valid_from=r["valid_from"],
+                                            dst=r["dst"], dst_corp_code=page_of(r.get("dst_corp_code")), value=r.get("value_label") or r["value"], valid_from=r["valid_from"],
                                             valid_to=r["valid_to"], source_rcept_no=r["source_rcept_no"],
                                             url=VIEWER_URL.format(rcept_no=r["source_rcept_no"]) if r["source_rcept_no"] else None)
                            for r in g.relations],
-                derived=[GraphDerivedOut(rule=d["rule"], subject=d["subject"], value=d["value"]) for d in g.derived])
+                derived=[GraphDerivedOut(rule=d["rule"], subject=d["subject"], value=d.get("value_label") or d["value"]) for d in g.derived])
         return AskResponse(question=req.question, retriever=retriever.name, answer=answer, hits=hits,
                            graph=graph, graph_error=result.graph_error)
 

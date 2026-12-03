@@ -25,7 +25,8 @@ function won(v: number | null): string {
   if (v === null || v === undefined) return "—";
   const abs = Math.abs(v);
   if (abs >= 1e12) return `${(v / 1e12).toFixed(2)}조 원`;
-  if (abs >= 1e8) return `${(v / 1e8).toFixed(1)}억 원`;
+  if (abs >= 1e10) return `${Math.round(v / 1e8).toLocaleString()}억 원`;
+  if (abs >= 1e8) return `${(v / 1e8).toLocaleString(undefined, { maximumFractionDigits: 1 })}억 원`;
   if (abs >= 1e4) return `${Math.round(v / 1e4).toLocaleString()}만 원`;
   return `${v.toLocaleString()}원`;
 }
@@ -91,7 +92,7 @@ function Body({ data, fin, finError }: { data: CorpPage; fin: Financials | null;
   const yearEnd = data.stake_history.filter((h) => h.stlm_dt.endsWith("-12-31"));
   const stakes = quarters || yearEnd.length === 0 ? data.stake_history : yearEnd;
   // 머리 판 바로가기의 건수. 지분 추이만 접힌 행 수(화면이 고른 것)이고 나머지는 응답 그대로
-  const finRows = fin ? fin.fs_divs.CFS.length + fin.fs_divs.OFS.length : 0;
+  const finRows = fin?.default_fs_div ? fin.fs_divs[fin.default_fs_div].length : 0;
   const counts: Record<SectionId, number> = { financials: finRows, stakes: stakes.length, shareholders: data.shareholders.length, executives: data.executives.length,
                                               concurrent_positions: data.concurrent_positions.length, investments: data.investments.length };
 
@@ -100,8 +101,7 @@ function Body({ data, fin, finError }: { data: CorpPage; fin: Financials | null;
       <header className={`panel ${s.head}`}>
         <div className={s.headTitle}>
           <h2 className={s.corpName}>{corp.corp_name}</h2>
-          <span className={corp.role === "holding" ? "chip" : "chip chipQuiet"}>{corp.role === "holding" ? "지주회사" : "직속 자회사"}</span>
-          {corp.stock_code ? <span className="chip chipQuiet">상장 {corp.stock_code}</span> : <span className="chip chipQuiet">비상장</span>}
+          <span className={s.corpKind}>{corp.role === "holding" ? "지주회사" : "직속 자회사"}, {corp.stock_code ? `상장 ${corp.stock_code}` : "비상장"}</span>
         </div>
         <dl className={s.facts}>
           {corp.role !== "holding" && (
@@ -109,19 +109,20 @@ function Body({ data, fin, finError }: { data: CorpPage; fin: Financials | null;
           )}
           <div>
             <dt>최신 정기보고서</dt>
-            <dd>{corp.latest_report ? <><a href={corp.latest_report.url} target="_blank" rel="noreferrer">{corp.latest_report.report_nm}</a><span className={s.factSub}> 접수 {corp.latest_report.rcept_dt}</span></> : <span className="muted">없음 — 감사보고서만 내는 회사</span>}
+            <dd>{corp.latest_report ? <><a href={corp.latest_report.url} target="_blank" rel="noreferrer">{corp.latest_report.report_nm}</a><span className={s.factSub}> 접수 {corp.latest_report.rcept_dt}</span></> : <span className="muted">없음 (감사보고서만 내는 회사)</span>}
               {corp.filing_gaps.map((g) => (
-                <span key={g.last_period} className={s.factSub}><br />끊김 — <a href={g.url} target="_blank" rel="noreferrer">{g.label}</a></span>
+                <span key={g.last_period} className={s.factSub}><br />끊김: <a href={g.url} target="_blank" rel="noreferrer">{g.label}</a></span>
               ))}
             </dd>
           </div>
-          <div><dt>기준일</dt><dd>{data.as_of}</dd></div>
           <div><dt>고유번호</dt><dd className={s.factMono}>{corp.corp_code}</dd></div>
         </dl>
         <Structure data={data} />
         <nav className={s.jump} aria-label="이 페이지의 표">
           {SECTIONS.map(([id, label]) => (
-            <a key={id} href={`#${id}`} className={counts[id] === 0 ? s.jumpOff : s.jumpOn}>{label} <b>{counts[id]}</b></a>
+            counts[id] === 0
+              ? <span key={id} className={s.jumpOff}>{label} 0</span>
+              : <a key={id} href={`#${id}`} className={s.jumpOn}>{label} <b>{counts[id]}</b></a>
           ))}
         </nav>
         {data.in_filing_gap && (
@@ -162,7 +163,6 @@ function FinancialsTable({ fin, error }: { fin: Financials | null; error: string
   const fromFrmtrm = rows.some((r) => r.prev_source === "frmtrm");
   return (
     <Section id="financials" title="재무" rows={rows} empty={fin.note ?? "재무 숫자가 없습니다."}
-             note={`사업보고서 재무제표(OpenDART). ${fin.disclaimer}`}
              tools={divs.length > 1 && divs.map((d) => (
                <button key={d} type="button" className={`btnQuiet ${d === div ? "btnQuietOn" : ""}`} onClick={() => setPicked(d)} aria-pressed={d === div}>
                  {fin.fs_div_labels[d]}
@@ -184,15 +184,15 @@ function FinancialsTable({ fin, error }: { fin: Financials | null; error: string
                  <td className="num">{growth(r.net_income_growth)}</td>
                  <td className="num">{growth(r.asset_growth)}</td>
                  <td className="nowrap">
-                   <a href={r.url} target="_blank" rel="noreferrer">{r.rcept_no}</a>
-                   {r.prev_url && <> · <a href={r.prev_url} target="_blank" rel="noreferrer" title="전년 값을 가져온 보고서">전년</a></>}
+                   <DateChip rceptNo={r.rcept_no} url={r.url} />
+                   {r.prev_url && <a className={s.prevLink} href={r.prev_url} target="_blank" rel="noreferrer" title="전년 값을 가져온 보고서">전년</a>}
                  </td>
                </tr>
              )}
              footer={rows.length > 0 && (
                <p className={s.finNote}>
-                 비율은 공시 숫자로 계산한 값입니다(평균은 당기 말·전기 말).{owners && " 연결 ROE의 분자는 지배주주 순이익입니다."}
-                 {fromFrmtrm && " 전년 보고서가 없는 해는 그 보고서의 전기 숫자로 계산했습니다."} 부채비율·BIS·NPL은 재무제표 API에 없거나 금융사에 맞지 않아 넣지 않았습니다.
+                 비율은 공시 숫자로 계산했습니다. 열 이름에 마우스를 올리면 계산식이 보입니다.{owners && " 연결 ROE의 분자는 지배주주 순이익입니다."}
+                 {fromFrmtrm && " 전년 보고서가 없는 해는 그 보고서의 전기 숫자로 계산했습니다."}
                </p>
              )} />
   );
@@ -251,7 +251,7 @@ function ExecutivesTable({ rows, noOwnTable }: { rows: Executive[]; noOwnTable: 
              row={(e, i) => (
                <tr key={i}>
                  <td className="strong nowrap">{e.nm}</td>
-                 <td>{e.rgist_exctv_at ? <span className={e.rgist_exctv_at === "사외이사" ? "chip" : "chip chipQuiet"}>{e.rgist_exctv_at}</span> : "—"}</td>
+                 <td className="nowrap">{e.rgist_exctv_at === "사외이사" ? <span className="chip">사외이사</span> : <span className="dim">{e.rgist_exctv_at ?? "—"}</span>}</td>
                  <td>{e.ofcps ?? "—"}</td>
                  <td className="dim">{e.fte_at ?? "—"}</td>
                  <td className="dim">{e.chrg_job ?? "—"}</td>
@@ -265,7 +265,7 @@ function ExecutivesTable({ rows, noOwnTable }: { rows: Executive[]; noOwnTable: 
 function ConcurrentTable({ rows }: { rows: ConcurrentPosition[] }) {
   return (
     <Section id="concurrent_positions" title="지주 겸직 표의 자리" rows={rows} empty="지주 겸직 표에 이 회사 자리가 없습니다."
-             note="지주 사업보고서의 계열회사 임원 겸직 현황 표에서."
+             note="지주 사업보고서의 임원 겸직 현황 표"
              head={<tr><th>이름</th><th>직책</th><th>상근</th><th>선임</th><th>지주</th><th>사람 연결</th><th>근거</th></tr>}
              row={(c, i) => (
                <tr key={i}>
@@ -351,6 +351,7 @@ function Section<T>({ id, title, rows, empty, note, tools, head, row, footer }: 
 }) {
   // 줄이 많으면(임원 30명, 출자 60곳) 처음 ROWS줄만 보이고 나머지는 단추로 편다 — 페이지가 표 다섯 개라 하나가 길면 나머지가 안 보인다
   const [all, setAll] = useState(false);
+  if (rows.length === 0 && id !== "financials") return null;
   const shown = all || rows.length <= ROWS ? rows : rows.slice(0, ROWS);
   return (
     <section id={id} className="panel">

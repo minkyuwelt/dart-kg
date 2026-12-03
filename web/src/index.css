@@ -83,6 +83,9 @@ table { border-collapse: collapse; }
 .tbl tbody tr:hover td { background: #fafbfd; }
 .tbl th:first-child, .tbl td:first-child { padding-left: 16px; }
 .tbl th:last-child, .tbl td:last-child { padding-right: 16px; }
+/* 표 안의 링크는 밑줄 없이 남색 글자만. 줄마다 밑줄이 있으면 표가 얼룩져 보인다. 마우스를 올리면 밑줄 */
+.tbl a:not(.chip) { text-decoration: none; }
+.tbl a:not(.chip):hover { text-decoration: underline; }
 .tbl .num { text-align: right; white-space: nowrap; }
 .tbl .dim { color: var(--ink-2); }
 .tbl .strong { font-weight: 600; }

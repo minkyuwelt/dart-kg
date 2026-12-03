@@ -131,14 +131,10 @@ export default function Ask() {
         </div>
       </form>
 
-      {!result && !loading && !error && groups.length > 0 && (
-        <section className={`panel ${s.map}`} aria-label="회사 지도"><GroupMap groups={groups} variant="map" /></section>
-      )}
-
       {!result && !loading && !error && (
         <div className={s.lists}>
           <section className="panel" aria-label="예시 질문">
-            <div className="panelHead"><h3>이런 것을 물을 수 있습니다</h3></div>
+            <div className="panelHead"><h3>예시 질문</h3></div>
             <ul className={s.qList}>
               {EXAMPLES.map((q) => (
                 <li key={q}>
@@ -165,6 +161,10 @@ export default function Ask() {
         </div>
       )}
 
+      {!result && !loading && !error && groups.length > 0 && (
+        <section className={`panel ${s.map}`} aria-label="회사 지도"><GroupMap groups={groups} variant="map" /></section>
+      )}
+
       {error && <p role="alert" className="alert">{error}</p>}
 
       {loading && <p className={s.loading} aria-live="polite">공시를 찾고 있습니다. 답까지 만들면 10초쯤 걸립니다.</p>}
@@ -173,7 +173,7 @@ export default function Ask() {
         <div className={s.result}>
           <section className={s.answerCol} aria-label="답">
             <div className={`panel ${s.answerPanel}`}>
-              <h2 className={s.q}>{result.question}</h2>
+              <h2 className="visuallyHidden">답</h2>
               {answer ? (
                 <div className={answer.not_found ? s.answerNotFound : s.answer}>
                   {splitCitations(answer.text).map((part, i) =>
@@ -189,7 +189,6 @@ export default function Ask() {
               ) : (
                 <p className={s.noAnswer}>답은 만들지 않았습니다. 근거 공시를 읽어 보세요.</p>
               )}
-              {answer && <p className={s.caveat}>{answer.model} · 토큰 {answer.input_tokens.toLocaleString()} / {answer.output_tokens.toLocaleString()}</p>}
             </div>
 
             {graph && (
@@ -217,7 +216,7 @@ export default function Ask() {
                       <tbody>
                         {graph.relations.map((r, i) => (
                           <tr key={i}>
-                            <td className="strong nowrap"><CorpName name={r.src} code={r.src_corp_code} /></td><td className="dim nowrap">{r.rel_label}</td><td className="nowrap"><CorpName name={r.dst} code={r.dst_corp_code} /></td><td className="nowrap">{r.value}</td>
+                            <td className="strong nowrap"><CorpName name={r.src} code={r.src_corp_code} /></td><td className="dim nowrap">{r.rel_label}</td><td className="nowrap"><CorpName name={r.dst} code={r.dst_corp_code} /></td><td>{r.value}</td>
                             <td className="dim"><span className="nowrap">{r.valid_from ?? ""}{r.valid_from ? " ~" : ""}</span>{r.valid_to ? <> <span className="nowrap">{r.valid_to}</span></> : null}</td>
                             <td>{r.url && r.source_rcept_no ? <DateChip rceptNo={r.source_rcept_no} url={r.url} /> : ""}</td>
                           </tr>
@@ -226,19 +225,24 @@ export default function Ask() {
                     </table>
                   </div>
                 )}
-                <details className={s.trace}>
-                  <summary>어떻게 찾았나</summary>
-                  <pre>{JSON.stringify(graph.trace, null, 2)}</pre>
-                </details>
               </section>
             )}
             {result.graph_error && <p className={s.graphError}>그래프 질의는 쓰지 못했습니다: {result.graph_error}</p>}
+            {/* 평가·디버깅용 정보는 접어서 한곳에. 평소에는 보이지 않는다 */}
+            <details className={s.trace}>
+              <summary>찾은 과정</summary>
+              <dl className={s.traceFacts}>
+                <dt>검색</dt><dd>{result.retriever}</dd>
+                {answer && <><dt>모델</dt><dd>{answer.model}</dd><dt>토큰</dt><dd>입력 {answer.input_tokens.toLocaleString()}, 출력 {answer.output_tokens.toLocaleString()}</dd></>}
+              </dl>
+              {graph && <pre>{JSON.stringify(graph.trace, null, 2)}</pre>}
+            </details>
           </section>
 
           <aside className={`panel ${s.hitsCol}`} aria-label="근거 공시">
             <div className="panelHead">
               <h3>근거 공시 <span className="panelCount">{result.hits.length}</span></h3>
-              <p className="panelNote">인용 {result.hits.filter((h) => h.cited).length}</p>
+              <p className="panelNote">그중 답이 인용한 것 {result.hits.filter((h) => h.cited).length}</p>
             </div>
             <ol className={s.hits}>
               {result.hits.map((h) => (
@@ -262,7 +266,6 @@ export default function Ask() {
                 </li>
               ))}
             </ol>
-            <p className={s.retriever}>검색 {result.retriever}</p>
           </aside>
         </div>
       )}
