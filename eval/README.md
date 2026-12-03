@@ -98,3 +98,12 @@ python -m eval.review --type 다중경로     # 초안 답과 근거 원문을 �
 - `hit@5 섹션`: 그중 경로에 `evidence_section`이 들어 있는 조각이 있는 비율 ("맞는 보고서, 엉뚱한 섹션"을 구분)
 - `MRR`: 첫 정답 조각 순위의 역수 평균
 - 목표(계획 2절): hit@5 공시 80% 이상
+
+## 점수가 바뀌었을 때: 어느 질문이 바뀌었나
+
+```bash
+python -m eval.compare                          # eval/results의 가장 최근 검색 결과 두 개
+python -m eval.compare 예전.json 새것.json        # 파일을 골라서
+```
+
+질문별로 떨어진 것(맞춤 → 놓침), 올라간 것, 순위만 바뀐 것을 나눈다. 떨어진 질문은 예전·새 상위 5개 경로를 찍고, 마지막 줄에 그 질문들로 돌릴 `notebooks/rank_diag.py` 명령을 준다. 검색 전용(`--retrieval-only`) 결과 파일만 비교한다.
