@@ -12,7 +12,8 @@ from pathlib import Path
 
 from src.collectors.disclosure_list import make_request_key
 from src.collectors.report_detail import ENDPOINTS
-from src.loaders.duckdb_store import connect, save_raw
+from src.loaders.as_of import executives_as_of
+from src.loaders.duckdb_store import connect, save_raw, upsert_disclosures
 from src.loaders.investments import ENDPOINT as INVESTMENT_ENDPOINT, rebuild_investments
 from src.loaders.relations import make_person_id, rebuild_relations
 from src.loaders.temporal import apply_person_merges, chain_changes, load_person_merges
@@ -251,3 +252,140 @@ class PersonMergeTest(TempDuckDBTestCase):
         groups = load_person_merges()
         self.assertGreaterEqual(len(groups), 17)
         self.assertTrue(all(len(g) >= 2 for g in groups))
+
+
+def save_report(con, corp, year, code, rcept, stlm) -> None:
+    """보고서 하나의 임원·출자·최대주주 원본 응답을 넣는다. 1분기 보고서에는 최대주주 표를 넣지 않는다(우리벤처파트너스 2024.03처럼)."""
+    key = make_request_key({"corp_code": corp, "bsns_year": year, "reprt_code": code, "rcept_no": rcept})
+    save_raw(con, ENDPOINTS["executive"], key, {"status": "000", "list": [
+        executive(YANG, "대표이사", "1년", "2027년 03월 31일", stlm, rcept, corp_code=corp)]})
+    save_raw(con, INVESTMENT_ENDPOINT, key, {"status": "000", "list": [investment("㈜가상투자", "10", stlm, rcept, corp_code=corp)]})
+    if code != "11013":
+        save_raw(con, ENDPOINTS["major_shareholder"], key, {"status": "000", "list": [
+            shareholder("우리금융지주", "100", stlm, rcept, corp_code=corp)]})
+
+
+def disclosure(rcept_no, corp_code, report_nm, rcept_dt) -> dict:
+    return {"rcept_no": rcept_no, "corp_code": corp_code, "corp_name": None, "stock_code": "", "corp_cls": "E",
+            "report_nm": report_nm, "flr_nm": "", "rcept_dt": rcept_dt, "rm": ""}
+
+
+class FilingGapTest(TempDuckDBTestCase):
+    """규칙 4) 정기보고서가 끊긴 구간에 걸친 행을 닫는다 (우리벤처파트너스 00682992 사례를 줄인 것).
+
+        C 멈춘 회사   : 사업보고서 (2023.12) → 분기보고서 (2024.03)가 마지막. 그 뒤로는 감사보고서만 (2026-03-25)
+                       → 반기보고서 (2024.06) 기한 2024-08-14가 지났다 → 2024-06-30으로 닫는다
+        D 계속 내는 회사: 관계 행은 2025-09-30까지만 수집됐지만 공시 목록에 사업보고서 (2025.12)가 있다 → 닫지 않는다
+        E 사업보고서만 : 사업보고서 (2024.12)만 낸다. 분기 기준으로 보면 2025.03이 빠진 것 같지만, 이 회사의 다음은 2025.12다
+                       (기한 2026-03-31이 공시 목록의 마지막 접수일 2026-03-25보다 뒤) → 닫지 않는다
+    """
+    C, D, E = "00682992", "01015364", "00999999"
+    REPORTS = [  # (회사, 사업연도, 보고서종류, 접수번호, 기준일)
+        (C, "2023", "11011", "20240313000001", "2023-12-31"),
+        (C, "2024", "11013", "20240516000001", "2024-03-31"),
+        (D, "2025", "11014", "20251114000001", "2025-09-30"),
+        (E, "2024", "11011", "20250320000001", "2024-12-31"),
+    ]
+    DISCLOSURES = [
+        disclosure("20240313000001", C, "사업보고서 (2023.12)", "20240313"),
+        disclosure("20240516000001", C, "분기보고서 (2024.03)", "20240516"),
+        disclosure("20260325000001", C, "감사보고서 (2025.12)", "20260325"),
+        disclosure("20251114000001", D, "분기보고서 (2025.09)", "20251114"),
+        disclosure("20260310000001", D, "사업보고서 (2025.12)", "20260310"),
+        disclosure("20250320000001", E, "사업보고서 (2024.12)", "20250320"),
+    ]
+
+    def extra_env(self):
+        return {"DART_API_KEY": "FAKEKEY"}
+
+    def setUp(self):
+        super().setUp()
+        with connect() as con:
+            upsert_disclosures(con, self.DISCLOSURES)
+            for report in self.REPORTS:
+                save_report(con, *report)
+            self.inv_stats = rebuild_investments(con)
+            self.stats = rebuild_relations(con)
+
+    def rows(self, sql, *params):
+        with connect(read_only=True) as con:
+            return con.execute(sql, list(params)).fetchall()
+
+    def test_only_stopped_filer_is_recorded(self):
+        self.assertEqual(
+            self.rows("SELECT corp_code, last_period, last_rcept_no, expected_period, deadline, next_period, checked_through "
+                      "FROM filing_gap"),
+            [(self.C, date(2024, 3, 31), "20240516000001", date(2024, 6, 30), date(2024, 8, 14), None, date(2026, 3, 25))],
+        )
+        self.assertEqual(self.stats["filing_gap"], 1)
+
+    def test_stopped_filer_rows_close_at_expected_period(self):
+        for table, corp_col in (("executive", "corp_code"), ("investment", "investor_corp_code"),
+                                ("major_shareholder", "corp_code")):
+            with self.subTest(table=table):
+                open_rows = self.rows(f"SELECT valid_from, valid_to FROM {table} WHERE {corp_col} = ? "
+                                      f"AND superseded_by IS NULL ORDER BY valid_from DESC LIMIT 1", self.C)
+                self.assertEqual(open_rows[0][1], date(2024, 6, 30))
+        # 최대주주는 2023-12-31 행이 마지막이었다(1분기 보고서에 표 없음) → 같은 날 닫힌다
+        self.assertEqual(self.rows("SELECT valid_from, valid_to FROM major_shareholder WHERE corp_code = ?", self.C),
+                         [(date(2023, 12, 31), date(2024, 6, 30))])
+        self.assertEqual(self.stats["executive_closed_by_filing_gap"], 1)
+        self.assertEqual(self.inv_stats["investment_closed_by_filing_gap"], 1)
+
+    def test_still_filing_and_annual_only_corps_stay_open(self):
+        self.assertEqual(self.rows("SELECT corp_code FROM executive_current ORDER BY 1"), [(self.E,), (self.D,)])
+        self.assertEqual(self.rows("SELECT investor_corp_code FROM investment_current ORDER BY 1"), [(self.E,), (self.D,)])
+
+    def test_as_of_after_stop_returns_nothing_for_stopped_corp(self):
+        with connect(read_only=True) as con:
+            self.assertEqual(len(executives_as_of(con, self.C, date(2024, 5, 1))), 1)
+            self.assertEqual(executives_as_of(con, self.C, date(2025, 12, 31)), [])
+
+    def test_late_report_moves_close_date(self):
+        with connect() as con:
+            upsert_disclosures(con, [disclosure("20240830000001", self.C, "반기보고서 (2024.06)", "20240830")])
+            inv = rebuild_investments(con)
+            stats = rebuild_relations(con)
+        # 다음 기준일이 2024-09-30(기한 2024-11-14)로 밀리지만 그 보고서도 없으므로 그 날짜로 닫힌다
+        self.assertEqual(self.rows("SELECT expected_period FROM filing_gap"), [(date(2024, 9, 30),)])
+        self.assertEqual(self.rows("SELECT valid_to FROM executive WHERE corp_code = ? AND valid_from = '2024-03-31'", self.C), [(date(2024, 9, 30),)])
+        self.assertEqual((inv["investment_closed_by_filing_gap"], stats["executive_closed_by_filing_gap"]), (1, 1))
+
+    def test_resumed_filer_gap_is_not_bridged(self):
+        # C가 1년 반 쉬고 분기보고서 (2025.09)를 다시 냈다. 2)만 쓰면 2024-03-31 행이 2025-09-30까지 유효(빈 기간을 메움)
+        with connect() as con:
+            upsert_disclosures(con, [disclosure("20251114000002", self.C, "분기보고서 (2025.09)", "20251114")])
+            save_report(con, self.C, "2025", "11014", "20251114000002", "2025-09-30")
+            rebuild_investments(con)
+            rebuild_relations(con)
+        self.assertEqual(self.rows("SELECT last_period, expected_period, next_period FROM filing_gap"),
+                         [(date(2024, 3, 31), date(2024, 6, 30), date(2025, 9, 30))])
+        self.assertEqual(self.rows("SELECT valid_from, valid_to FROM executive WHERE corp_code = ? ORDER BY 1", self.C),
+                         [(date(2023, 12, 31), date(2024, 3, 31)), (date(2024, 3, 31), date(2024, 6, 30)),
+                          (date(2025, 9, 30), None)])
+        self.assertEqual(self.rows("SELECT valid_from, valid_to FROM major_shareholder WHERE corp_code = ? ORDER BY 1", self.C),
+                         [(date(2023, 12, 31), date(2024, 6, 30)), (date(2025, 9, 30), None)])
+        with connect(read_only=True) as con:
+            self.assertEqual(executives_as_of(con, self.C, date(2025, 1, 1)), [])   # 빈 기간은 "모름"
+            self.assertEqual(len(executives_as_of(con, self.C, date(2025, 12, 31))), 1)
+
+    def test_annual_years_before_listing_are_not_gaps(self):
+        # 사업보고서만 내다가(2022.12, 2023.12) 반기보고서 (2024.06)부터 분기 주기로 바뀐 회사: 예전 해는 구멍이 아니다
+        with connect() as con:
+            upsert_disclosures(con, [disclosure("20230320000009", "00888888", "사업보고서 (2022.12)", "20230320"),
+                                     disclosure("20240320000009", "00888888", "사업보고서 (2023.12)", "20240320"),
+                                     disclosure("20240814000009", "00888888", "반기보고서 (2024.06)", "20240814"),
+                                     disclosure("20241114000009", "00888888", "분기보고서 (2024.09)", "20241114"),
+                                     disclosure("20250320000009", "00888888", "사업보고서 (2024.12)", "20250320"),
+                                     disclosure("20250515000009", "00888888", "분기보고서 (2025.03)", "20250515"),
+                                     disclosure("20250814000009", "00888888", "반기보고서 (2025.06)", "20250814"),
+                                     disclosure("20251114000009", "00888888", "분기보고서 (2025.09)", "20251114"),
+                                     disclosure("20260310000009", "00888888", "사업보고서 (2025.12)", "20260310")])
+            rebuild_relations(con)
+        self.assertEqual(self.rows("SELECT count(*) FROM filing_gap WHERE corp_code = '00888888'"), [(0,)])
+
+    def test_rebuild_is_idempotent(self):
+        with connect() as con:
+            again = rebuild_relations(con)
+            rebuild_investments(con)
+        self.assertEqual(again, self.stats)

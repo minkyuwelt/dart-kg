@@ -212,6 +212,23 @@ CREATE TABLE IF NOT EXISTS person (
     loaded_at    TIMESTAMPTZ NOT NULL
 );
 
+-- 정기보고서가 끊긴 구간. 닫기 단계가 공시 목록(disclosure)에서 다시 만든다 (0005 "정기보고서가 끊긴 회사").
+-- 다음 정기보고서의 제출 기한이 지났는데 공시 목록에 없으면 한 줄. 이 구간에 걸친 관계 행을 expected_period로 닫는다.
+-- next_period가 NULL이면 지금도 멈춘 상태, 값이 있으면 그 기준일 보고서부터 다시 냈다(중간 구멍).
+-- expected_period는 관계가 끝난 날이 아니라 "그 뒤로는 공시로 알 수 없다"는 경계다. 화면·답에서 이 표로 구분해 말한다.
+CREATE TABLE IF NOT EXISTS filing_gap (
+    corp_code        VARCHAR     NOT NULL,
+    last_period      DATE        NOT NULL,  -- 끊기기 전 마지막 정기보고서 기준일 (예: 분기보고서 (2024.03) → 2024-03-31)
+    last_rcept_no    VARCHAR     NOT NULL,  -- 그 기준일의 가장 최근 보고서(정정본 포함) 접수번호
+    last_report_nm   VARCHAR     NOT NULL,
+    expected_period  DATE        NOT NULL,  -- 다음에 왔어야 할 보고서 기준일 = 걸친 행을 닫는 날
+    deadline         DATE        NOT NULL,  -- 그 보고서의 제출 기한 (사업보고서 90일, 반기·분기 45일)
+    next_period      DATE,                  -- 다시 낸 첫 정기보고서 기준일. NULL = 아직 멈춤
+    checked_through  DATE        NOT NULL,  -- 판단에 쓴 공시 목록의 마지막 접수일
+    loaded_at        TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (corp_code, last_period)
+);
+
 -- ---------------------------------------------------------------------------
 -- Phase 3 공시 원문. ZIP 파일은 디스크(DOCUMENTS_PATH, 기본 data/documents/{rcept_no}.zip)에 두고
 -- 여기에는 메타데이터만 적는다 (src/loaders/documents.py). 정정본은 접수번호가 다르므로 행도 따로다.

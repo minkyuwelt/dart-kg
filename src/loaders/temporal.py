@@ -10,6 +10,9 @@ parse 단계는 보고서 하나만 보고 행을 만들므로 "언제까지 참
                    참이다. 다음 보고서가 없으면 NULL(아직 유효). 보고서마다 값(지분율 등)이 바뀌므로 보고서 단위 행을
                    이어 붙이는 방식(snapshot chaining)이다. 그래서 "날짜 d 기준" 조회는 키마다 행 하나만 돌려준다
 3) 임원 보정      : 다음 보고서에 그 사람이 없고 임기만료일(tenure_end_on)이 다음 기준일보다 이르면 임기만료일로 닫는다
+4) 공시 끊김      : 회사가 다음 정기보고서를 기한까지 내지 않은 것이 공시 목록으로 확인되면, 그 구간에 걸친 행을
+                   "다음 보고서가 왔어야 할 기준일"로 닫는다. 마지막 보고서 뒤로 멈춘 경우(2)로는 영원히 열림)와
+                   몇 년 쉬었다 다시 낸 경우(2)로는 빈 기간 내내 유효)를 같이 막는다. 근거는 filing_gap 표 (rebuild_filing_gaps)
 
 규칙 (변동 테이블: major_shareholder_change)
 - valid_to = 같은 회사의 다음 변동일(change_on). 변동일이 있어 일 단위다. 같은 날 행이 여럿이면 같은 valid_to
@@ -27,6 +30,8 @@ import csv
 from pathlib import Path
 
 import duckdb
+
+from src.loaders.periodic_reports import PERIODIC_REPORT_RE
 
 MERGES_PATH = Path(__file__).resolve().parents[2] / "config" / "person_merges.csv"
 
@@ -74,6 +79,94 @@ def close_snapshot(con: duckdb.DuckDBPyConnection, table: str) -> int:
     superseded = mark_superseded(con, table, rcept_col, corp_col)
     chain_snapshots(con, table, corp_col)
     return superseded
+
+
+# 정기보고서 제출 기한(기준일 뒤 일수). 자본시장법: 사업보고서 90일, 반기·분기보고서 45일
+ANNUAL_DEADLINE_DAYS = 90
+INTERIM_DEADLINE_DAYS = 45
+
+
+def rebuild_filing_gaps(con: duckdb.DuckDBPyConnection) -> int:
+    """공시 목록에서 정기보고서가 끊긴 구간을 찾아 filing_gap 표를 다시 만든다. 행 수를 돌려준다.
+
+    회사의 정기보고서 기준일(보고서명 '(2024.03)', 정정본 포함)을 차례로 놓고, 기준일 p마다
+    - 다음 기준일(expected_period) = 그때까지(p 포함) 반기·분기보고서를 낸 적이 있으면 석 달 뒤, 없으면 1년 뒤.
+      "그때까지"로 보는 까닭: 사업보고서만 내다가 나중에 상장해 분기보고서를 내기 시작한 회사의 예전 해를 구멍으로 보지 않으려고
+    - 제출 기한(deadline) = 다음 기준일 + 90일(12월, 사업보고서) 또는 45일(반기·분기)
+    - 실제 다음 기준일(next_period)이 expected_period보다 늦거나 없고, 공시 목록의 마지막 접수일(checked_through,
+      모든 회사 중 최댓값)이 기한보다 뒤면 끊긴 구간 한 줄
+
+    "지금 날짜"가 아니라 공시 목록의 마지막 접수일과 비교한다. 같은 DB에서 다시 돌리면 같은 결과가 나오고,
+    늦게 낸 보고서가 다음 수집에 들어오면 다음 rebuild에서 구간이 바뀌거나 빠진다.
+    """
+    con.execute("DELETE FROM filing_gap")
+    con.execute(
+        f"""
+        INSERT INTO filing_gap
+        WITH periodic AS (
+            SELECT corp_code, rcept_no, report_nm,
+                   regexp_extract(report_nm, ?, 1) AS kind,
+                   CAST(last_day(make_date(CAST(regexp_extract(report_nm, ?, 2) AS INTEGER),
+                                           CAST(regexp_extract(report_nm, ?, 3) AS INTEGER), 1)) AS DATE) AS period
+            FROM disclosure WHERE regexp_matches(report_nm, ?)
+        ),
+        periods AS (
+            SELECT corp_code, period, bool_or(kind <> '사업') AS interim,
+                   arg_max(rcept_no, rcept_no) AS rcept_no, arg_max(report_nm, rcept_no) AS report_nm
+            FROM periodic GROUP BY corp_code, period
+        ),
+        seq AS (
+            SELECT *, lead(period) OVER w AS next_period,
+                   bool_or(interim) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS interim_so_far
+            FROM periods WINDOW w AS (PARTITION BY corp_code ORDER BY period)
+        ),
+        expected AS (
+            SELECT *, CAST(last_day(period + CASE WHEN interim_so_far THEN INTERVAL 3 MONTH ELSE INTERVAL 12 MONTH END) AS DATE)
+                          AS expected_period
+            FROM seq
+        ),
+        gaps AS (
+            SELECT *, CAST(expected_period + CASE WHEN month(expected_period) = 12 THEN {ANNUAL_DEADLINE_DAYS}
+                                                  ELSE {INTERIM_DEADLINE_DAYS} END * INTERVAL 1 DAY AS DATE) AS deadline
+            FROM expected WHERE next_period IS NULL OR next_period > expected_period
+        )
+        SELECT g.corp_code, g.period, g.rcept_no, g.report_nm, g.expected_period, g.deadline, g.next_period,
+               h.checked_through, now()
+        FROM gaps g CROSS JOIN (SELECT max(rcept_dt) AS checked_through FROM disclosure) h
+        WHERE g.deadline < h.checked_through
+        """,
+        [PERIODIC_REPORT_RE.pattern] * 4,
+    )
+    return con.execute("SELECT count(*) FROM filing_gap").fetchone()[0]
+
+
+def close_filing_gaps(con: duckdb.DuckDBPyConnection, table: str) -> int:
+    """규칙 4) 끊긴 구간(filing_gap)에 걸친 행을 그 구간의 expected_period로 닫는다. 닫은 행 수를 돌려준다.
+
+    "걸친 행" = valid_from < expected_period 이고 valid_to가 없거나 expected_period보다 늦은 행.
+    행이 구멍 앞 보고서보다 일찍 시작했어도(예: 1분기 보고서에 최대주주 표가 없어 2023-12-31 행이 이어짐) 걸치면 닫는다.
+    구멍이 여럿이면 가장 이른 expected_period로 닫는다.
+
+    rebuild_filing_gaps 뒤에, 그리고 임원 보정(규칙 3) 뒤에 부른다. 임원 보정은 "다음 보고서에 그 사람이 없음"을
+    근거로 쓰는데, 다음 보고서가 없으면 그 근거가 없기 때문이다 (다시 낸 경우의 보정은 그대로 두고, 더 이르면 그 날짜가 남는다).
+    """
+    _, corp_col = SNAPSHOT_TABLES[table]
+    rows = con.execute(
+        f"""
+        UPDATE {table} SET valid_to = (
+            SELECT min(g.expected_period) FROM filing_gap g
+            WHERE g.corp_code = {table}.{corp_col} AND g.expected_period > {table}.valid_from
+              AND ({table}.valid_to IS NULL OR {table}.valid_to > g.expected_period)
+        )
+        WHERE {table}.superseded_by IS NULL AND EXISTS (
+            SELECT 1 FROM filing_gap g
+            WHERE g.corp_code = {table}.{corp_col} AND g.expected_period > {table}.valid_from
+              AND ({table}.valid_to IS NULL OR {table}.valid_to > g.expected_period)
+        )
+        RETURNING 1
+        """
+    ).fetchall()
+    return len(rows)
 
 
 def close_executive_tenures(con: duckdb.DuckDBPyConnection) -> int:
@@ -173,13 +266,19 @@ def rebuild_person(con: duckdb.DuckDBPyConnection) -> int:
 
 
 def close_investments(con: duckdb.DuckDBPyConnection) -> dict:
-    return {"investment_superseded": close_snapshot(con, "investment")}
+    stats = {"investment_superseded": close_snapshot(con, "investment")}
+    stats["filing_gap"] = rebuild_filing_gaps(con)
+    stats["investment_closed_by_filing_gap"] = close_filing_gaps(con, "investment")
+    return stats
 
 
 def close_relations(con: duckdb.DuckDBPyConnection) -> dict:
     """관계 테이블을 닫고 사람을 만든다. concurrent_position은 rebuild_concurrent_positions가 스스로 닫는다."""
     stats = {f"{table}_superseded": close_snapshot(con, table) for table in ("major_shareholder", "executive")}
     stats["executive_closed_by_tenure_end"] = close_executive_tenures(con)
+    stats["filing_gap"] = rebuild_filing_gaps(con)
+    for table in ("major_shareholder", "executive"):
+        stats[f"{table}_closed_by_filing_gap"] = close_filing_gaps(con, table)
     chain_changes(con)
     stats["person_merged_rows"] = apply_person_merges(con)
     stats["person"] = rebuild_person(con)
