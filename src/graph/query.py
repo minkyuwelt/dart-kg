@@ -286,7 +286,10 @@ def _descendants_by_company(paths: list[dict]) -> dict[str, dict]:
         end = p["nodes"][-1]
         pct = 1.0
         for r in p["rels"]:
-            pct *= (r.get("pct") or 0) / 100
+            if r.get("pct") is None:   # 지분율 없는 구간이 있으면 곱을 알 수 없다 (0으로 치면 진짜 0%와 구분되지 않는다)
+                pct = None
+                break
+            pct *= r["pct"] / 100
         via = [n["name"] for n in p["nodes"][1:-1]]
         hops = len(p["rels"])
         cur = best.get(end["key"])
@@ -295,15 +298,24 @@ def _descendants_by_company(paths: list[dict]) -> dict[str, dict]:
         else:
             if hops < cur["min_hops"]:
                 cur["min_hops"], cur["via"] = hops, via
-            cur["pct"] = max(cur["pct"], pct)
+            known = [v for v in (cur["pct"], pct) if v is not None]
+            cur["pct"] = max(known) if known else None   # 경로 중 하나라도 계산되면 그 최댓값
     return best
 
 
 def _descendant_row(b: dict) -> dict:
     kind = "직접" if b["min_hops"] == 1 else f"간접만({b['min_hops']}단계, {' → '.join(b['via'])} 경유)"
     return {"rule": "출자 경로: 직접/간접, 경로 지분율의 곱", "subject": b["name"],
-            "value": f"{kind}, 간접 지분율 {b['pct'] * 100:.2f}%" + ("" if b["has_corp_code"] else ", 국내 공시 대상 아님(corp_code 없음)"),
+            "value": f"{kind}, " + (f"간접 지분율 {b['pct'] * 100:.2f}%" if b["pct"] is not None else "간접 지분율 알 수 없음(경로에 지분율 없는 출자 있음)") + ("" if b["has_corp_code"] else ", 국내 공시 대상 아님(corp_code 없음)"),
             "names": [b["name"], *b["via"]]}
+
+
+def _start_name(s: StepResult) -> str | None:
+    """출발 회사 이름: 경로 첫 노드의 이름. 경로가 없으면 빈칸의 corp_code 그대로 (LLM이 고유번호를 회사로 읽지 않게 이름을 쓴다)."""
+    for p in s.paths:
+        if p.get("nodes"):
+            return p["nodes"][0].get("name") or s.params.get("corp")
+    return s.params.get("corp")
 
 
 def _descendants_summary(s: StepResult, best: dict[str, dict]) -> dict:
@@ -311,7 +323,7 @@ def _descendants_summary(s: StepResult, best: dict[str, dict]) -> dict:
     for b in best.values():
         hop_counts[b["min_hops"]] = hop_counts.get(b["min_hops"], 0) + 1
     no_code = sum(1 for b in best.values() if not b["has_corp_code"])
-    return {"rule": "출자 경로: 단계별 회사 수", "subject": s.params.get("corp"),
+    return {"rule": "출자 경로: 단계별 회사 수", "subject": _start_name(s),
             "value": ", ".join(f"{h}단계 {n}곳" for h, n in sorted(hop_counts.items())) + f" (합계 {len(best)}곳, corp_code 없음 {no_code}곳)",
             "count": len(best), "no_code_count": no_code}
 
@@ -323,7 +335,7 @@ def _max_direct_book_value(s: StepResult) -> dict | None:
     if not direct:
         return None
     bv, name = max(direct)
-    return {"rule": "직접 출자 중 장부가액 최대", "subject": s.params.get("corp"),
+    return {"rule": "직접 출자 중 장부가액 최대", "subject": _start_name(s),
             "value": f"{name} {bv:,.0f}원 ({bv / 1_000_000:,.0f}백만원, 직접 출자 {len(direct)}곳 중)", "names": [name]}
 
 
