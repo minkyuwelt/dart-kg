@@ -225,7 +225,11 @@ TEMPLATES: dict[str, Template] = {t.name: t for t in (T1, T2, T3, T4, T4_SCOPE, 
 EVIDENCE_SECTIONS = {
     "investment": ["출자"],
     "major_shareholder": ["최대주주", "주주에 관한"],
-    "HOLDS_POSITION": ["임원"],
+    # 임원 자리(HOLDS_POSITION)는 관계에 source_table이 붙어 그 이름으로 찾는다 (0014부터: executive·concurrent_position).
+    # 키가 없으면 섹션을 거르지 않아 보고서 맨 앞 조각("사 업 보 고 서" 표지)이 근거가 된다 — 2026-11-27 g11·g12 섹션 hit 1 → 0
+    "executive": ["임원"],
+    "concurrent_position": ["계열회사"],   # 지주 사업보고서 IX절 "계열회사 등에 관한 사항"의 임원 겸직 현황 표 (0014)
+    "HOLDS_POSITION": ["임원"],             # source_table이 없던 예전 적재분 (관계 type으로 찾음)
     "FORMERLY": ["연혁", "회사의 개요"],
     # T9 재무 숫자(DuckDB, 0015). 근거는 숫자가 나온 원본 표(fnlttSinglAcntAll = 재무상태표·손익계산서)로 좁힌다.
     # 넓게("요약재무정보", "재무제표") 두면 보고서 앞쪽의 요약재무정보 조각이 보고서당 3칸을 늘 다 채웠다 (2026-12-03 평가 f001~f005 섹션 hit 0)
