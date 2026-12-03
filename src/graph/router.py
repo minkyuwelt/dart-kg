@@ -2,6 +2,7 @@
 
 하는 일 두 가지
 1) 어느 템플릿인가: 단어 패턴(규칙)으로 고른다. 규칙은 빠르고 공짜이며 결과가 늘 같다.
+   재무 숫자 질문("KB금융 ROE 추이")은 T9 financials — Neo4j가 아니라 DuckDB 뷰 financial_ratio를 읽는 단계다 (0015 결정 4). 규칙으로만 고른다.
    규칙으로 못 고르면 picker(선택, src/graph/picker.py — LLM이 "템플릿 1~8 중 몇 번"만 고름)에게 묻고, 그래도 없으면 None → 그래프 없이 RAG만.
    picker를 넣지 않으면 규칙만 쓴다.
 2) 빈칸에 무엇을 넣나: 회사 이름 → corp_code는 DuckDB 사전(target_corp·공시에 나온 이름·corp 테이블·corp_lineage.csv)으로,
@@ -75,6 +76,25 @@ def group_of(con: duckdb.DuckDBPyConnection, holding: str) -> list[str]:
     return [r[0] for r in rows]
 
 
+# ---------------------------------------------------------------- 재무 숫자 (T9, 0015)
+
+# 뷰 financial_ratio에 있는 숫자·비율을 묻는 말. "순이익"은 "당기순이익·지배주주 순이익"을 함께 덮는다
+FINANCIAL_WORDS = re.compile(r"ROE|ROA|자기자본비율|자산\s*총계|총자산|자본\s*총계|순이익|자산\s*증가|재무\s*(건전성|상태|숫자|추이|비율)")
+# 같은 말이 들어가도 표에 없는 것을 묻는 꼴 → 재무 단계로 보내지 않는다(RAG만). 예측치(평가 n002 "2027년 예상 당기순이익"),
+# 감독 규제 지표(BIS·K-ICS·NCR·고정이하여신 — 재무제표가 아니라 규제 보고), 부채비율(금융사에는 뜻이 달라 넣지 않음, 0015 결정 3)
+FINANCIAL_EXCLUDE = re.compile(r"예상|전망|목표|계획|BIS|K-?ICS|지급여력|순자본비율|NCR|고정이하|NPL|부채\s*비율|LCR")
+
+
+def financial_params(question: str, corp: str) -> dict | None:
+    """재무 숫자 질문이면 T9 빈칸, 아니면 None. 연도는 질문의 'YYYY년'을 모두(없으면 전체 = 추이),
+    연결/별도는 질문에 그 말이 있을 때만 정하고 없으면 None(회사 역할로 기본값: 지주 연결, 자회사 별도)."""
+    if not FINANCIAL_WORDS.search(question) or FINANCIAL_EXCLUDE.search(question):
+        return None
+    years = sorted(set(re.findall(r"(20\d\d)\s*년", question)))
+    fs_div = "CFS" if "연결" in question else "OFS" if "별도" in question else None
+    return {"corp": corp, "years": years or None, "fs_div": fs_div}
+
+
 # ---------------------------------------------------------------- 규칙
 
 def _title(question: str) -> str | None:
@@ -122,6 +142,11 @@ def route(question: str, con: duckdb.DuckDBPyConnection, today: date | None = No
         return None
     if not corp:
         return _pick(picker, q, as_of, mentions)
+
+    # 재무 숫자 (T9): DuckDB 표에 답이 그대로 있고 비율은 규칙으로 계산한다. 다른 꼴보다 먼저 — "KB금융지주 자산총계"에 회사 이름 규칙이 끼지 않게
+    fin = financial_params(q, corp)
+    if fin:
+        return plan("재무 숫자", Step("financials", fin))
 
     # 추론: 최대주주의 최대주주 / 최대주주가 가진 회사 / 최대주주의 임원
     if re.search(r"최대주주의\s*최대주주", q):

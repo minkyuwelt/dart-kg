@@ -356,3 +356,53 @@ WHERE rcept_no = (
     WHERE f2.corp_code = financial_account.corp_code AND f2.bsns_year = financial_account.bsns_year
       AND f2.reprt_code = financial_account.reprt_code AND f2.fs_div = financial_account.fs_div
 );
+
+-- 재무 비율 (0015 결정 3). 저장하지 않고 financial_account_current에서 계산한다 → 공식을 고치면 schema.sql 재실행으로 바로 바뀐다.
+-- 한 행 = (회사, 사업연도, 연결/별도). 사업보고서(11011)만.
+-- 계정은 재무제표 종류(sj_div)를 함께 보고 읽는다. 같은 account_id가 자본변동표(SCE)·현금흐름표(CF)에도 있지만 뜻이 다르다.
+--   자산총계 ifrs-full_Assets, 자본총계 ifrs-full_Equity  → BS(재무상태표)
+--   당기순이익 ifrs-full_ProfitLoss, 지배주주 순이익 ifrs-full_ProfitLossAttributableToOwnersOfParent → CIS(포괄손익계산서), 없으면 IS(손익계산서)
+-- 전년 값(평균·증가율의 분모): 전년 보고서가 표에 있으면 그 보고서의 당기 값, 없을 때만 올해 보고서의 전기(frmtrm) 칸 (0015 결정 2).
+--   2021·2022 사업연도는 API가 013(자료 없음)이라(2026-12-03 백필) 2023년의 전년 값은 2023년 보고서의 전기 칸에서 온다 → prev_source로 표시
+-- ROE 분자: 연결(CFS)이고 지배주주 순이익이 있으면 그것(지주 IR의 ROE 정의), 아니면 당기순이익 → roe_basis로 표시.
+--   ROA·순이익 증가율은 당기순이익(ProfitLoss)으로 계산한다.
+-- 분모가 0이거나 계정이 하나라도 없으면 NULL. 다른 계정으로 채우지 않는다(추측 금지).
+-- 비율은 소수(0.0898 = 8.98%). 부채비율·BIS·NPL과 '건전/위험' 판정은 넣지 않는다 (0015 결정 3).
+CREATE OR REPLACE VIEW financial_ratio AS
+WITH acct AS (
+    SELECT corp_code, bsns_year, fs_div, max(rcept_no) AS rcept_no, max(stlm_dt) AS stlm_dt,
+        arg_min(thstrm_amount, ord) FILTER (WHERE sj_div = 'BS' AND account_id = 'ifrs-full_Assets') AS assets,
+        arg_min(frmtrm_amount, ord) FILTER (WHERE sj_div = 'BS' AND account_id = 'ifrs-full_Assets') AS assets_frmtrm,
+        arg_min(thstrm_amount, ord) FILTER (WHERE sj_div = 'BS' AND account_id = 'ifrs-full_Equity') AS equity,
+        arg_min(frmtrm_amount, ord) FILTER (WHERE sj_div = 'BS' AND account_id = 'ifrs-full_Equity') AS equity_frmtrm,
+        coalesce(arg_min(thstrm_amount, ord) FILTER (WHERE sj_div = 'CIS' AND account_id = 'ifrs-full_ProfitLoss'),
+                 arg_min(thstrm_amount, ord) FILTER (WHERE sj_div = 'IS' AND account_id = 'ifrs-full_ProfitLoss')) AS net_income,
+        coalesce(arg_min(frmtrm_amount, ord) FILTER (WHERE sj_div = 'CIS' AND account_id = 'ifrs-full_ProfitLoss'),
+                 arg_min(frmtrm_amount, ord) FILTER (WHERE sj_div = 'IS' AND account_id = 'ifrs-full_ProfitLoss')) AS net_income_frmtrm,
+        coalesce(arg_min(thstrm_amount, ord) FILTER (WHERE sj_div = 'CIS' AND account_id = 'ifrs-full_ProfitLossAttributableToOwnersOfParent'),
+                 arg_min(thstrm_amount, ord) FILTER (WHERE sj_div = 'IS' AND account_id = 'ifrs-full_ProfitLossAttributableToOwnersOfParent')) AS net_income_owners
+    FROM financial_account_current
+    WHERE reprt_code = '11011'
+    GROUP BY corp_code, bsns_year, fs_div
+), joined AS (
+    SELECT a.*,
+        p.rcept_no AS prev_rcept_no,
+        CASE WHEN p.rcept_no IS NOT NULL THEN 'prev_report' ELSE 'frmtrm' END AS prev_source,
+        CASE WHEN p.rcept_no IS NOT NULL THEN p.assets ELSE a.assets_frmtrm END AS assets_prev,
+        CASE WHEN p.rcept_no IS NOT NULL THEN p.equity ELSE a.equity_frmtrm END AS equity_prev,
+        CASE WHEN p.rcept_no IS NOT NULL THEN p.net_income ELSE a.net_income_frmtrm END AS net_income_prev
+    FROM acct a
+    LEFT JOIN acct p ON p.corp_code = a.corp_code AND p.fs_div = a.fs_div
+                    AND CAST(p.bsns_year AS INTEGER) = CAST(a.bsns_year AS INTEGER) - 1
+)
+SELECT corp_code, bsns_year, fs_div, rcept_no, stlm_dt,
+    assets, equity, net_income, net_income_owners,
+    assets_prev, equity_prev, net_income_prev, prev_source, prev_rcept_no,
+    CASE WHEN fs_div = 'CFS' AND net_income_owners IS NOT NULL THEN 'owners' ELSE 'total' END AS roe_basis,
+    (CASE WHEN fs_div = 'CFS' AND net_income_owners IS NOT NULL THEN net_income_owners ELSE net_income END)
+        / nullif((equity + equity_prev) / 2.0, 0) AS roe,
+    net_income / nullif((assets + assets_prev) / 2.0, 0) AS roa,
+    equity / nullif(assets::DOUBLE, 0) AS equity_ratio,
+    (net_income - net_income_prev) / nullif(abs(net_income_prev)::DOUBLE, 0) AS net_income_growth,
+    (assets - assets_prev) / nullif(assets_prev::DOUBLE, 0) AS asset_growth
+FROM joined;

@@ -5,6 +5,7 @@
 
 기대값 (판정은 맞음 / 허용 / 틀림 셋)
 - 그래프 질문(g01~g12): 0011 결정 4의 표. `eval/graph_draft.py`의 SPECS가 쓰는 풀이(solver)에 적힌 템플릿 목록(`SOLVERS[...].templates`).
+- 재무 질문(type '재무', 0015): `financials`(T9 — DuckDB 뷰 financial_ratio를 읽는 단계)가 맞음.
 - 일반 질문(Phase 3, '없음' 포함): 템플릿 없음(그래프를 쓰지 않음)이 맞음. 그래프로 가면 틀림.
   단, **한 회사의 한 시점 최대주주·임원**을 묻는 일반 질문(예: "2025년 말 기준 우리은행의 최대주주는?")이 `facts_at`(T7)로 가면 '허용'이다.
   T7은 바로 그 질문용 템플릿이고 관계 표에 답이 그대로 있다. 2026-11-26 첫 측정에서 LLM 고르기가 이런 질문 19개를 모두 T7로 보냈고,
@@ -73,13 +74,15 @@ class RoutingRow:
 
 
 def expected_templates(q: Question) -> list[str]:
-    """그래프 질문은 0011 표, 그 밖은 빈 목록(그래프를 쓰지 않아야 함)."""
+    """그래프 질문은 0011 표, 재무 질문은 T9 financials(0015), 그 밖은 빈 목록(그래프를 쓰지 않아야 함)."""
+    if q.type == "재무":
+        return ["financials"]
     return list(EXPECTED_BY_ID.get(q.id, []))
 
 
 def allowed_templates(q: Question) -> list[list[str]]:
     """일반 질문이 그래프로 가도 허용인 템플릿 목록. '없음' 유형은 공시에 없는 것을 묻는 질문이라 허용하지 않는다."""
-    if q.id in EXPECTED_BY_ID or q.type == "없음":
+    if q.id in EXPECTED_BY_ID or q.type in ("없음", "재무"):
         return []
     return [t for pat, t in _ALLOWED if pat.search(q.question)]
 

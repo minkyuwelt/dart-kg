@@ -8,6 +8,8 @@
 - 사실 층: 관계 표의 행은 그래프에 있는 그대로 (값·유효 기간·근거 접수번호). 여기서 바꾸지 않는다.
 - 파생 층: 간접 지분율(경로 지분율의 곱), "자회사를 거쳐서만", 연속 보고서의 재직 기간 합치기. 저장하지 않고 여기서 계산하며
   행마다 rule(어떤 규칙으로 계산했나)을 붙인다 (0011 결정 3).
+- 재무 숫자(T9 financials, 0015): Neo4j가 아니라 DuckDB 뷰 financial_ratio를 읽는 단계. 공시 숫자(자산총계·자본총계·순이익)는
+  관계 표의 행(rel FINANCIAL)으로, 비율(ROE·ROA·자기자본비율·증가율)은 파생 값으로 낸다 — 다른 템플릿과 같은 사실/파생 나눔.
 - 실행 기록(trace): 템플릿 이름·채운 빈칸·경로 수. 답이 틀렸을 때 라우터·템플릿·데이터 중 어디 잘못인지 보려고.
 
 검색기 이름 (eval.run·src.rag.ask의 --retriever):
@@ -31,6 +33,7 @@ from src.rag.retrievers.hit import Hit
 from src.rag.retrievers.neo4j import rrf_fuse
 from src.graph import templates as T
 from src.graph.router import Plan, route
+from src.loaders.financial_ratio import AMOUNT_COLUMNS, DISCLAIMER, FS_DIV_LABELS, LABELS, NO_DATA_NOTE, RATIO_COLUMNS, RULES, default_fs_div, ratio_rows
 
 MAX_RELATION_ROWS = 50   # LLM에 넘기는 관계 행 상한 (phase4-research 3절 5번 예산)
 MAX_DERIVED_ROWS = 80    # LLM에 넘기는 파생 값 줄 상한. 계산(derive)은 전체로 하고 표에만 자른다 (50 → 80: g05 간접만 45곳 + 직접 15곳이 넘침, 2026-11-26)
@@ -45,6 +48,7 @@ class StepResult:
     paths: list[dict]
     note: str | None = None
     scope: list[dict] | None = None   # shared_positions가 0행일 때: 대조한 회사별 임원 수 (position_scope). "없음"의 근거
+    table: list[dict] | None = None   # DuckDB 단계(financials)의 결과 행 (financial_ratio). Neo4j 경로(paths)는 비어 있다
 
 
 @dataclass
@@ -89,10 +93,107 @@ def top_corp_holders(prev: StepResult) -> list[dict]:
 FROM_PREV = {"top_corp_holders": top_corp_holders}
 
 
-def execute(driver, plan: Plan, database: str = "neo4j") -> list[StepResult]:
+# ---------------------------------------------------------------- T9 재무 숫자 (DuckDB)
+
+DUCKDB_STEPS = {"financials"}
+
+
+def run_financials(con, params: dict) -> StepResult:
+    """financial_ratio에서 한 회사의 행을 고른다. 연결/별도: 질문이 정했고 그쪽 자료가 있으면 그것, 아니면 지주 연결·자회사 별도.
+    연도: 질문의 연도만(없으면 전체). 표에 없는 연도는 그대로 두고 _financial_facts가 다음 해 보고서의 전기 칸으로 채운다."""
+    corp = params["corp"]
+    found = con.execute("SELECT role, corp_name FROM target_corp WHERE corp_code = ?", [corp]).fetchone()
+    role, name = found if found else (None, corp)
+    rows = ratio_rows(con, corp)
+    available = [d for d in FS_DIV_LABELS if any(r["fs_div"] == d for r in rows)]
+    asked = params.get("fs_div")
+    fs_div = asked if asked in available else default_fs_div(role, available)
+    note = None
+    if not rows:
+        note = "재무 숫자 없음"
+    elif asked and asked != fs_div:
+        note = f"질문의 {FS_DIV_LABELS[asked]} 재무제표가 없어 {FS_DIV_LABELS[fs_div]}로"
+    filled = {**params, "fs_div_used": fs_div, "corp_name": name}
+    return StepResult("financials", filled, [], note=note, table=[r for r in rows if r["fs_div"] == fs_div])
+
+
+def _won(v: int) -> str:
+    return f"{v:,}원"
+
+
+def _fin_fact(s: StepResult, year: str, label: str, value: int, rcept_no: str, how: str) -> dict:
+    corp, name = s.params["corp"], s.params["corp_name"]
+    stlm = f"{year}-12-31"
+    return {"src": name, "src_key": corp, "rel": "FINANCIAL", "dst": f"{label} ({year} 사업연도)", "dst_key": None, "dst_has_corp_code": False,
+            "value": f"{_won(value)} ({how})", "src_corp_code": corp, "dst_corp_code": None,
+            "valid_from": stlm, "valid_to": stlm, "source_rcept_no": rcept_no, "source_table": "financial_account", "template": s.template}
+
+
+def _financial_facts(s: StepResult) -> list[dict]:
+    """공시 숫자 → 관계 표 행. 질문 연도가 표에 없고 다음 해 행이 있으면 그 보고서의 전기 칸(공시에 적힌 값)으로."""
+    rows = {r["bsns_year"]: r for r in (s.table or [])}
+    div = FS_DIV_LABELS.get(s.params.get("fs_div_used") or "", "")
+    want = s.params.get("years") or sorted(rows)
+    out = []
+    for y in want:
+        r = rows.get(y)
+        if r:
+            for k in AMOUNT_COLUMNS:
+                if r[k] is not None:
+                    out.append(_fin_fact(s, y, LABELS[k], r[k], r["rcept_no"], f"{div}, 당기"))
+            continue
+        nxt = rows.get(str(int(y) + 1))
+        if nxt:
+            for k, label in (("assets_prev", "자산총계"), ("equity_prev", "자본총계"), ("net_income_prev", "당기순이익")):
+                if nxt[k] is not None:
+                    src = "전년 보고서" if nxt["prev_source"] == "prev_report" else f"{int(y) + 1} 사업보고서의 전기 칸"
+                    out.append(_fin_fact(s, y, label, nxt[k], nxt["prev_rcept_no"] or nxt["rcept_no"], f"{div}, {src}"))
+    return out
+
+
+def _pct(v: float) -> str:
+    return f"{v * 100:.2f}%"
+
+
+def _derive_financials(s: StepResult) -> list[dict]:
+    """비율(파생 값). 값이 없으면 '계산 불가'로 적는다(다른 계정으로 채우지 않음). 판정(건전/위험)은 하지 않는다."""
+    name = s.params["corp_name"]
+    div = FS_DIV_LABELS.get(s.params.get("fs_div_used") or "", "")
+    if not s.table:
+        return [{"rule": "재무 표 조회 (financial_ratio)", "subject": name, "value": NO_DATA_NOTE}]
+    rows = {r["bsns_year"]: r for r in s.table}
+    out = []
+    if s.note and s.params.get("fs_div_used"):
+        out.append({"rule": "연결/별도 고르기", "subject": name, "value": s.note})
+    for y in s.params.get("years") or sorted(rows):
+        r = rows.get(y)
+        if r is None:
+            out.append({"rule": "재무 표 조회 (financial_ratio)", "subject": f"{name} {y}",
+                        "value": f"{y} 사업연도 재무제표는 수집된 자료에 없음 (있는 사업연도: {', '.join(sorted(rows))})"})
+            continue
+        for k in RATIO_COLUMNS:
+            rule = RULES[k]
+            if k == "roe":
+                rule += " — 이 값의 분자: " + ("지배주주 순이익" if r["roe_basis"] == "owners" else "당기순이익")
+            if k in ("roe", "roa", "net_income_growth", "asset_growth") and r["prev_source"] == "frmtrm":
+                rule += f" (전년 값은 {y} 사업보고서의 전기 칸)"
+            value = f"{LABELS[k]} {_pct(r[k])}" if r[k] is not None else f"{LABELS[k]} 계산 불가 (계정 없음 또는 분모 0)"
+            out.append({"rule": rule, "subject": f"{name} {y} ({div})", "value": value, "kind": k, "year": y, "number": r[k]})
+    out.append({"rule": "판정 없음 (0015 결정 3)", "subject": name, "value": f"{DISCLAIMER} 건전·위험 같은 판정은 하지 않는다"})
+    return out
+
+
+def execute(driver, plan: Plan, database: str = "neo4j", con=None) -> list[StepResult]:
+    """con(DuckDB)은 DuckDB 단계(T9 financials)에만 쓴다. 없으면 그 단계는 빈 결과와 note."""
     out: list[StepResult] = []
     for step in plan.steps:
         params = dict(step.params)
+        if step.template in DUCKDB_STEPS:
+            if con is None:
+                out.append(StepResult(step.template, params, [], note="DuckDB 연결 없음", table=[]))
+            else:
+                out.append(run_financials(con, params))
+            continue
         if step.from_prev:
             fills = FROM_PREV[step.from_prev](out[-1]) if out else []
             if not fills:
@@ -111,7 +212,7 @@ def execute(driver, plan: Plan, database: str = "neo4j") -> list[StepResult]:
 # ---------------------------------------------------------------- 관계 표 (사실)
 
 # 관계 종류(0011 결정 2)의 화면 이름. 모르는 종류는 코드 그대로
-REL_LABELS = {"OWNS": "출자", "HOLDS_POSITION": "임원", "FORMERLY": "옛 이름", "FILED": "제출"}
+REL_LABELS = {"OWNS": "출자", "HOLDS_POSITION": "임원", "FORMERLY": "옛 이름", "FILED": "제출", "FINANCIAL": "재무 숫자"}
 
 def _value(rel: dict) -> str:
     t = rel.get("type")
@@ -136,6 +237,9 @@ def relation_rows(steps: list[StepResult]) -> list[dict]:
     """경로들 → 관계 행 (같은 관계는 한 번만). 방향은 관계의 실제 방향(start → end) 그대로."""
     rows, seen = [], set()
     for s in steps:
+        if s.template in DUCKDB_STEPS:
+            rows += _financial_facts(s) if s.table else []
+            continue
         for p in s.paths:
             nodes, rels = p["nodes"], p["rels"]
             for i, rel in enumerate(rels):
@@ -325,6 +429,7 @@ DERIVERS: dict[str, tuple[tuple[str, tuple[str, ...]] | None, Callable[[StepResu
     "person_history": (None, _derive_tenures),
     "shared_positions": (("position_scope", ("as_of", "outside_only", "corps")), _derive_shared),
     "corp_lineage": (None, _derive_lineage),
+    "financials": (None, _derive_financials),
 }
 
 
@@ -383,7 +488,7 @@ def build_context(question: str, driver, con, today: date | None = None, lineage
     plan = route(question, con, today, lineage, picker)
     if plan is None:
         return None
-    steps = execute(driver, plan, database)
+    steps = execute(driver, plan, database, con)
     rels = relation_rows(steps)
     ctx = GraphContext(question, plan, steps, rels[:MAX_RELATION_ROWS], derive(steps), truncated=max(0, len(rels) - MAX_RELATION_ROWS))
     ctx.evidence = evidence(driver, ctx.relations, database=database)

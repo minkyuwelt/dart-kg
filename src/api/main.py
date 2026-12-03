@@ -12,6 +12,7 @@
     GET  /corps                                   수집 대상 회사 목록
     GET  /corps/{corp_code}/executives?as_of=     그 날짜의 임원 (src/loaders/as_of)
     GET  /corps/{corp_code}/shareholders?as_of=   그 날짜의 최대주주
+    GET  /corps/{corp_code}/financials            연도별 재무 숫자·비율, 연결/별도 (뷰 financial_ratio, 0015)
 
 자원 관리
     - 임베딩 모델(kure-v3, 2GB)과 Neo4j 드라이버는 서버가 뜰 때 한 번 열어 state에 둔다 (lifespan)
@@ -36,6 +37,7 @@ from src.graph.query import REL_LABELS
 from src.rag.retrievers import make_retriever, parse_retriever_name
 from src.loaders.as_of import corp_page, executives_as_of, shareholders_as_of, target_corps
 from src.loaders.concurrent_positions import PERSON_METHOD_LABELS
+from src.loaders.financial_ratio import financial_table
 from src.loaders.duckdb_store import connect, is_lock_error
 from src.rag.ask import VIEWER_URL, ask
 from src.reports.changes import CHANGE_KINDS, PCT_THRESHOLD, build_report, change_direction, summarize
@@ -403,6 +405,20 @@ def create_app(embedder=None, driver=None, llm_factory: Callable | None = None, 
             _check_corp(con, corp_code)
             rows = [_with_url(r) for r in shareholders_as_of(con, corp_code, as_of)]
         return {"corp_code": corp_code, "as_of": as_of, "count": len(rows), "shareholders": rows}
+
+    @app.get("/corps/{corp_code}/financials")
+    def get_financials(corp_code: str) -> dict:
+        """연도별 자산총계·자본총계·당기순이익과 비율 5개 (0015 결정 3·4). 연결(CFS)·별도(OFS)를 한 번에 주고 화면이 고른다.
+        비율은 소수(0.0897 = 8.97%), 금액은 원. 행마다 근거 보고서 url, 전년 값을 다른 보고서에서 가져왔으면 prev_url도.
+        숫자가 없는 회사(사업보고서를 내지 않는 곳)는 빈 목록과 note."""
+        with _open_duckdb() as con:
+            _check_corp(con, corp_code)
+            table = financial_table(con, corp_code)
+        for rows in table["fs_divs"].values():
+            for r in rows:
+                r["url"] = VIEWER_URL.format(rcept_no=r["rcept_no"])
+                r["prev_url"] = VIEWER_URL.format(rcept_no=r["prev_rcept_no"]) if r["prev_rcept_no"] else None
+        return table
 
     return app
 

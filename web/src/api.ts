@@ -283,3 +283,46 @@ export async function corpPage(corpCode: string, asOf: string, signal?: AbortSig
   const q = new URLSearchParams({ as_of: asOf });
   return parse<CorpPage>(await fetch(`${API_URL}/corps/${encodeURIComponent(corpCode)}?${q}`, { signal }));
 }
+
+// ----- 회사 재무 (/corps/{corp_code}/financials, src/loaders/financial_ratio.py · 0015) -----
+// 금액은 원, 비율은 소수(0.0897 = 8.97%). 계산은 서버의 뷰(financial_ratio)가 하고 화면은 표기만 바꾼다
+
+export type FsDiv = "CFS" | "OFS";
+
+export type FinancialRow = {
+  bsns_year: string;
+  fs_div: FsDiv;
+  rcept_no: string;
+  url: string;
+  stlm_dt: string;
+  assets: number | null;
+  equity: number | null;
+  net_income: number | null;
+  net_income_owners: number | null;
+  assets_prev: number | null;
+  equity_prev: number | null;
+  net_income_prev: number | null;
+  prev_source: "prev_report" | "frmtrm";   // 전년 값: 전년 보고서의 당기 값 / 이 보고서의 전기 칸
+  prev_rcept_no: string | null;
+  prev_url: string | null;
+  roe_basis: "owners" | "total";            // ROE 분자: 지배주주 순이익 / 당기순이익
+  roe: number | null;
+  roa: number | null;
+  equity_ratio: number | null;
+  net_income_growth: number | null;
+  asset_growth: number | null;
+};
+
+export type Financials = {
+  corp_code: string;
+  default_fs_div: FsDiv | null;
+  fs_divs: Record<FsDiv, FinancialRow[]>;
+  fs_div_labels: Record<FsDiv, string>;
+  rules: Record<string, string>;
+  note: string | null;
+  disclaimer: string;
+};
+
+export async function financials(corpCode: string, signal?: AbortSignal): Promise<Financials> {
+  return parse<Financials>(await fetch(`${API_URL}/corps/${encodeURIComponent(corpCode)}/financials`, { signal }));
+}
