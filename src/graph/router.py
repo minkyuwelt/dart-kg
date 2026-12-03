@@ -86,11 +86,15 @@ FINANCIAL_EXCLUDE = re.compile(r"예상|전망|목표|계획|BIS|K-?ICS|지급�
 
 
 def financial_params(question: str, corp: str) -> dict | None:
-    """재무 숫자 질문이면 T9 빈칸, 아니면 None. 연도는 질문의 'YYYY년'을 모두(없으면 전체 = 추이),
+    """재무 숫자 질문이면 T9 빈칸, 아니면 None. 연도는 질문의 'YYYY년'을 모두, 범위(부터·~)면 사이 연도까지(없으면 전체 = 추이),
     연결/별도는 질문에 그 말이 있을 때만 정하고 없으면 None(회사 역할로 기본값: 지주 연결, 자회사 별도)."""
     if not FINANCIAL_WORDS.search(question) or FINANCIAL_EXCLUDE.search(question):
         return None
-    years = sorted(set(re.findall(r"(20\d\d)\s*년", question)))
+    years = set(re.findall(r"(20\d\d)\s*년", question))
+    # "2023년부터 2025년까지"·"2023~2025년"은 사이 연도까지 (2026-12-03 평가 f004: 2024가 빠져 LLM이 추이를 답하지 못함)
+    for a, b in re.findall(r"(20\d\d)\s*년?\s*(?:부터|~|-|–)\s*(20\d\d)\s*년", question):
+        years |= {str(y) for y in range(int(a), int(b) + 1)} if int(a) <= int(b) else set()
+    years = sorted(years)
     fs_div = "CFS" if "연결" in question else "OFS" if "별도" in question else None
     return {"corp": corp, "years": years or None, "fs_div": fs_div}
 
