@@ -4,15 +4,6 @@
 .toolbar select { min-width: 240px; }
 .toolbarHint { margin: 0 0 6px; flex: 1 1 20rem; color: var(--ink-2); font-size: 13px; }
 
-/* 회사를 안 골랐을 때: 지주 네 곳과 그 자회사 이름을 다 펼쳐 보인다 (59개, 고르는 상자보다 한눈에 들어온다) */
-.pick { padding: 0 16px 14px; display: grid; gap: 8px; }
-.pickGroup { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 12px; align-items: baseline; padding-top: 8px; border-top: 1px solid var(--rule); }
-.pickHolding { font-weight: 700; font-size: 17px; text-decoration: none; }
-.pickSubs { display: flex; flex-wrap: wrap; gap: 6px 8px; }
-.pickSubs a { display: inline-block; padding: 2px 10px; border-radius: 999px; background: var(--desk); color: var(--ink); font-size: 14px; text-decoration: none; }
-.pickSubs a:hover { background: var(--blue-soft); color: var(--blue); }
-@media (max-width: 600px) { .pickGroup { grid-template-columns: 1fr; gap: 6px; } }
-
 /* 회사 머리 판: 이름이 이 페이지의 주인공 */
 .head { padding: 16px 20px 14px; margin-bottom: 10px; }
 .headTitle { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
