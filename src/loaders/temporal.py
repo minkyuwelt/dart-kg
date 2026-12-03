@@ -93,11 +93,16 @@ def rebuild_filing_gaps(con: duckdb.DuckDBPyConnection) -> int:
     - 다음 기준일(expected_period) = 그때까지(p 포함) 반기·분기보고서를 낸 적이 있으면 석 달 뒤, 없으면 1년 뒤.
       "그때까지"로 보는 까닭: 사업보고서만 내다가 나중에 상장해 분기보고서를 내기 시작한 회사의 예전 해를 구멍으로 보지 않으려고
     - 제출 기한(deadline) = 다음 기준일 + 90일(12월, 사업보고서) 또는 45일(반기·분기)
-    - 실제 다음 기준일(next_period)이 expected_period보다 늦거나 없고, 공시 목록의 마지막 접수일(checked_through,
-      모든 회사 중 최댓값)이 기한보다 뒤면 끊긴 구간 한 줄
+    - 실제 다음 기준일(next_period)이 expected_period보다 늦거나 없고, 아래 두 조건을 모두 채우면 끊긴 구간 한 줄
+      · 그 회사의 마지막 공시 접수일(checked_through)이 기한보다 뒤다. 회사가 기한 뒤에도 다른 공시(감사보고서 등)를
+        냈고 우리가 그것까지 모았다는 뜻이라, "정기보고서만 안 냈다"고 말할 수 있다. 모든 회사 중 최댓값을 쓰면
+        한 회사의 수집이 늦어졌을 때(2026-12-03 KB라이프생명, 8월 뒤 공시가 없음) 끊김으로 잘못 잡는다
+      · expected_period가 공시 목록의 첫 접수일(collected_from) 이후다. 공시 목록은 2021-01부터 모으므로 그 앞 보고서는
+        냈어도 보이지 않는다. 2021년 뒤 낸 정정본으로 2017년 보고서만 들어온 하나은행·하나금융지주를 잘못 잡았다
 
-    "지금 날짜"가 아니라 공시 목록의 마지막 접수일과 비교한다. 같은 DB에서 다시 돌리면 같은 결과가 나오고,
+    "지금 날짜"가 아니라 공시 목록의 접수일과 비교한다. 같은 DB에서 다시 돌리면 같은 결과가 나오고,
     늦게 낸 보고서가 다음 수집에 들어오면 다음 rebuild에서 구간이 바뀌거나 빠진다.
+    한계: 공시를 하나도 내지 않게 된 회사(문을 닫았거나 공시 의무가 없어짐)는 checked_through가 기한을 넘지 않아 잡지 못한다.
     """
     con.execute("DELETE FROM filing_gap")
     con.execute(
@@ -132,8 +137,10 @@ def rebuild_filing_gaps(con: duckdb.DuckDBPyConnection) -> int:
         )
         SELECT g.corp_code, g.period, g.rcept_no, g.report_nm, g.expected_period, g.deadline, g.next_period,
                h.checked_through, now()
-        FROM gaps g CROSS JOIN (SELECT max(rcept_dt) AS checked_through FROM disclosure) h
-        WHERE g.deadline < h.checked_through
+        FROM gaps g
+        JOIN (SELECT corp_code, max(rcept_dt) AS checked_through FROM disclosure GROUP BY corp_code) h USING (corp_code)
+        CROSS JOIN (SELECT min(rcept_dt) AS collected_from FROM disclosure) f
+        WHERE g.deadline < h.checked_through AND g.expected_period >= f.collected_from
         """,
         [PERIODIC_REPORT_RE.pattern] * 4,
     )
