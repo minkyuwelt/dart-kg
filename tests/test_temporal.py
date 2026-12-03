@@ -6,14 +6,9 @@
     국민은행(B) 2024 사업보고서(2024-12-31)         이재근이 A·B 양쪽에 나온다 (겸직)
 """
 
-import os
-import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
-from unittest import mock
-
-import duckdb
 
 from src.collectors.disclosure_list import make_request_key
 from src.collectors.report_detail import ENDPOINTS
@@ -182,27 +177,6 @@ class TemporalCloseTest(TempDuckDBTestCase):
             again = rebuild_relations(con)
             rebuild_investments(con)
         self.assertEqual(again, self.stats)
-
-
-class SchemaMigrationTest(unittest.TestCase):
-    """B 단계(PR #17)로 만들어진 DuckDB 파일을 열면 executive·investment 컬럼이 이전된다."""
-
-    def test_old_file_gets_new_columns_on_connect(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = str(Path(tmp.name) / "old.duckdb")
-        con = duckdb.connect(path)
-        con.execute("CREATE TABLE executive (source_rcept_no VARCHAR, row_seq INTEGER, corp_code VARCHAR, nm VARCHAR, "
-                    "valid_from DATE, valid_from_method VARCHAR NOT NULL, valid_to DATE, superseded_by VARCHAR, loaded_at TIMESTAMPTZ)")
-        con.execute("CREATE TABLE investment (rcept_no VARCHAR, row_seq INTEGER, investor_corp_code VARCHAR, stlm_dt DATE, loaded_at TIMESTAMPTZ)")
-        con.close()
-        with mock.patch.dict(os.environ, {"DUCKDB_PATH": path}), connect() as con:
-            exec_cols = {r[0] for r in con.execute("DESCRIBE executive").fetchall()}
-            inv_cols = {r[0] for r in con.execute("DESCRIBE investment").fetchall()}
-            self.assertNotIn("valid_from_method", exec_cols)
-            self.assertTrue({"tenure_start_on", "tenure_start_method", "person_id"} <= exec_cols)
-            self.assertTrue({"valid_from", "valid_to", "superseded_by"} <= inv_cols)
-            self.assertEqual(con.execute("SELECT count(*) FROM executive_current").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

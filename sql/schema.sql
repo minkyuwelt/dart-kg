@@ -2,7 +2,9 @@
 --
 -- src/loaders/duckdb_store.py의 connect()가 쓰기 연결을 열 때마다 실행한다.
 -- 모두 IF NOT EXISTS라서 몇 번을 실행해도 결과가 같다.
--- 컬럼을 바꿀 때는 data/dartkg.duckdb를 지우고 다시 수집하거나, ALTER 문을 따로 실행한다.
+-- 컬럼을 더할 때는 CREATE에 칸을 적고, 이미 만들어진 data/dartkg.duckdb를 위해 뷰 앞에
+-- 칸을 더하는 ALTER 문(ADD COLUMN IF NOT EXISTS) 한 줄을 임시로 둔다. 노트북 DB에 칸이 들어간 것을
+-- `PYTHONPATH=. python notebooks/schema_diff.py`로 확인한 뒤 그 ALTER 줄은 지운다 (2026-12-03에 그렇게 비웠다).
 
 -- DART API 원본 응답 보관.
 -- 정규화 규칙(아래 테이블 구조)을 바꿔도 API를 다시 호출하지 않고 여기서 다시 만들 수 있게 한다.
@@ -309,31 +311,7 @@ CREATE TABLE IF NOT EXISTS chunk_embedding (
 );
 
 -- ---------------------------------------------------------------------------
--- 기존 DB 올리기. 위 CREATE는 새 파일의 완성된 모양이고, 이미 만들어진 data/dartkg.duckdb에는 여기서 빠진 칸을 더한다.
--- 모두 IF (NOT) EXISTS라 새 파일에서는 아무것도 하지 않는다. CREATE에 칸을 더하면 여기에도 ALTER를 한 줄 더한다.
--- investment: Phase 2 E(이중 시간축)에서 더한 칸. 값은 rebuild가 채운다
-ALTER TABLE investment ADD COLUMN IF NOT EXISTS valid_from DATE;
-ALTER TABLE investment ADD COLUMN IF NOT EXISTS valid_to DATE;
-ALTER TABLE investment ADD COLUMN IF NOT EXISTS superseded_by VARCHAR;
-
--- executive: B 단계(PR #17) 이전 파일에서 valid_from_method를 없애고 선임 시점·사람 식별자 칸을 더한다
-ALTER TABLE executive DROP COLUMN IF EXISTS valid_from_method;
-ALTER TABLE executive ADD COLUMN IF NOT EXISTS tenure_start_on DATE;
-ALTER TABLE executive ADD COLUMN IF NOT EXISTS tenure_start_method VARCHAR;
-ALTER TABLE executive ADD COLUMN IF NOT EXISTS person_id VARCHAR;
-
--- concurrent_position: 2026-11-27 첫 적재 뒤 더한 칸 (DuckDB는 ALTER에 NOT NULL을 못 붙인다. 적재는 늘 값을 넣는다)
-ALTER TABLE concurrent_position ADD COLUMN IF NOT EXISTS is_officer BOOLEAN DEFAULT true;
-
--- document_parse: 0007에서 더한 칸
-ALTER TABLE document_parse ADD COLUMN IF NOT EXISTS parser VARCHAR;
-
--- document: status·message는 원문 없는 공시(014)를 기록하려고 뒤에 더한 칸
-ALTER TABLE document ADD COLUMN IF NOT EXISTS status VARCHAR DEFAULT '000';
-ALTER TABLE document ADD COLUMN IF NOT EXISTS message VARCHAR;
-
--- ---------------------------------------------------------------------------
--- 뷰. 위 ALTER 뒤에 만들어야 기존 DB에서도 새 칸(valid_to 등)을 볼 수 있다.
+-- 뷰. 표 뒤에 만든다 (CREATE OR REPLACE라 schema.sql을 다시 실행하면 최신 정의로 바뀐다).
 -- 현재 상태 뷰: 아직 유효하고(valid_to NULL) 정정되지 않은(superseded_by NULL) 행만.
 -- 시점 조회는 WHERE valid_from <= d AND (valid_to IS NULL OR valid_to > d) AND superseded_by IS NULL (README 참고)
 CREATE OR REPLACE VIEW investment_current AS SELECT * FROM investment WHERE valid_to IS NULL AND superseded_by IS NULL;

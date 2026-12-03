@@ -1,8 +1,9 @@
 """노트북의 data/dartkg.duckdb가 sql/schema.sql의 CREATE만으로 만든 새 DB와 같은 모양인지 본다 (읽기 전용).
 
-왜: schema.sql 끝의 "기존 DB 올리기" ALTER 줄들은 옛 파일에 빠진 칸을 더해 주는 호환용이다. 노트북 DB에 그 칸이 다 있으면
-ALTER를 지우고 CREATE만 남길 수 있다(코드 리뷰 D). 지우기 전에 반드시 이것으로 확인한다 — 빠진 칸이 있는데 지우면
-다음 connect()에서 그 칸을 더해 주지 않아 적재가 깨진다.
+왜: 옛 DB 파일에 칸을 더할 때 schema.sql에 임시로 두는 ALTER 줄은, 노트북 DB에 그 칸이 들어간 뒤 지워야 한다
+(2026-12-03에 쌓여 있던 ALTER 구역을 이것으로 확인하고 비웠다). 지우기 전에 반드시 이것으로 확인한다 — 빠진 칸이 있는데
+지우면 다음 connect()에서 그 칸을 더해 주지 않아 적재가 깨진다. ALTER가 하나도 없을 때는 "CREATE와 노트북 DB가 같은가"
+점검이 된다.
 
     PYTHONPATH=. python notebooks/schema_diff.py
 
@@ -15,8 +16,6 @@ from __future__ import annotations
 import duckdb
 
 from src.loaders.duckdb_store import SCHEMA_PATH, connect
-
-ALTER_MARK = "-- 기존 DB 올리기"
 
 
 def create_only_sql(schema_sql: str) -> str:
