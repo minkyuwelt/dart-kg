@@ -49,7 +49,7 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 
 - 기본키: `(rcept_no, fs_div, sj_div, account_id, ord)`. `-표준계정코드 미사용-`과 자본변동표의 반복 때문에 `ord`가 있어야 한 행이 정해진다.
 - 멱등: `INSERT ... ON CONFLICT DO UPDATE`. 정정본은 rcept_no가 다르니 새 행으로 들어오고, 같은 (corp_code, bsns_year, reprt_code, fs_div)에서 **가장 큰 rcept_no만 유효**로 본다(뷰에서 고른다). `superseded_by`를 따로 두지 않는 것은 이 표가 관계가 아니라 스냅샷 숫자여서 "닫는다"는 개념이 없기 때문이다.
-- 사업보고서 응답에는 분기용 칸(누적액 등)이 없다(확인한 17칸이 전부). 분기를 받게 되면 그때 응답을 보고 CREATE에 더한다. 분기를 넣게 되면 CREATE에 더한다(schema.sql 머리의 규칙).
+- 분기용 칸은 포괄손익계산서(CIS) 행의 `thstrm_add_amount`(당기 누적) 하나뿐이고, 사업보고서에서는 빈 값이다. 1차 표에는 넣지 않는다(원본은 raw_api_response에 남는다). 분기를 넣게 되면 CREATE에 더한다(schema.sql 머리의 규칙).
 
 ## 결정 3. 비율은 파생 층 — 뷰로 계산하고 저장하지 않는다
 
@@ -89,7 +89,7 @@ API 응답 한 행이 표 한 행. 값을 바꾸지 않고(단위도 원 그대�
 이 환경에서는 OpenDART 문서 사이트에 닿지 않아 처음 초안은 기억으로 썼고, 실제 응답(`tests/fixtures/fnlttSinglAcntAll_kb_2025_cfs.json`)으로 아래를 바로잡았다.
 
 - `fs_div`(CFS/OFS)는 필수. 연결·별도는 호출 2건.
-- 응답 칸 17개: `rcept_no, reprt_code, bsns_year, corp_code, sj_div, sj_nm, account_id, account_nm, account_detail, thstrm_nm, thstrm_amount, frmtrm_nm, frmtrm_amount, bfefrmtrm_nm, bfefrmtrm_amount, ord, currency`. 금액 칸은 `_amount`(초안의 `_amt`는 틀림).
+- 응답 칸 17개: `rcept_no, reprt_code, bsns_year, corp_code, sj_div, sj_nm, account_id, account_nm, account_detail, thstrm_nm, thstrm_amount, frmtrm_nm, frmtrm_amount, bfefrmtrm_nm, bfefrmtrm_amount, ord, currency`. 금액 칸은 `_amount`(초안의 `_amt`는 틀림). CIS 55행에만 `thstrm_add_amount`가 하나 더 있다(2026-12-03 수집기 테스트에서 발견, 사업보고서에서는 빈 문자열).
 - 비율용 account_id 네 개가 그 이름으로 있다. 다만 SCE·CF에 같은 ID가 반복되므로 재무제표 종류(sj_div)를 함께 봐야 한다.
 - `rcept_no`는 최신 정정본. 사업보고서를 내지 않는 회사의 status 코드는 아직 보지 않았다(백필 때 `dart_client`의 status 처리 그대로, 013은 빈 결과).
 
