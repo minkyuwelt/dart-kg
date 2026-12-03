@@ -8,7 +8,8 @@
 .ranges { display: flex; gap: 6px; padding-bottom: 2px; }
 .stale { opacity: 0.55; }
 
-.kind { display: inline-block; margin-left: 12px; white-space: nowrap; }
+.kind { display: inline-block; margin-left: 14px; white-space: nowrap; }
+.kind b { font-weight: 600; color: var(--ink); }
 
 /* 보고서 목록: 한 줄에 회사·보고서, 변화 종류별 건수, 접수일. 괘선으로 나누고, 펼치면 표가 아래에 */
 .reports { border-top: 1px solid var(--rule); }
@@ -26,7 +27,7 @@
 .reportRow::-webkit-details-marker { display: none; }
 .reportRow:hover { background: #fafbfd; }
 /* 펼침 표시: 제목 앞 작은 삼각형. 열리면 아래를 향한다 */
-.reportTitle::before { content: "▸"; display: inline-block; width: 1.1em; color: var(--ink-3); font-size: 12px; }
+.reportTitle::before { content: "▸"; display: inline-block; width: 1.2em; color: var(--ink-2); font-size: 15px; }
 .report[open] .reportTitle::before { content: "▾"; }
 .reportTitle { min-width: 0; }
 .reportCorp { font-weight: 700; }
@@ -45,7 +46,8 @@
 
 /* 보고서마다 표가 따로라 열 너비를 고정해 두어야 위아래 표의 열이 맞는다. 좁은 화면은 가로 스크롤 */
 .table { width: max(100%, 800px); table-layout: fixed; }
-.thKind { width: 11.5em; }   /* 가장 긴 "최대주주 지분율 변화"가 한 줄에 */
+.thKind { width: 12.5em; }   /* 가장 긴 "최대주주 지분율 변화"가 한 줄에 */
+.table td:first-child { white-space: nowrap; }
 .thVal { width: 10em; }
 .thNote { width: 13em; }
 .before { color: var(--ink-2); }

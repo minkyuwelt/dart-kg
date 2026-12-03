@@ -40,5 +40,5 @@ export function whenLabel(at: string): string {
   const now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
   const two = (n: number) => String(n).padStart(2, "0");
-  return sameDay ? `${two(d.getHours())}:${two(d.getMinutes())}` : `${d.getMonth() + 1}.${d.getDate()}`;
+  return sameDay ? `${two(d.getHours())}:${two(d.getMinutes())}` : `${d.getMonth() + 1}월 ${d.getDate()}일`;
 }

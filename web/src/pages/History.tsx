@@ -18,7 +18,7 @@ export default function History() {
       <section className="panel">
         <div className="panelHead">
           <h3>물은 질문 <span className="panelCount">{items.length}</span></h3>
-          <p className="panelNote">이 브라우저에만 남습니다</p>
+          <p className="panelNote">이 브라우저에만 저장됩니다</p>
           {items.length > 0 && <button type="button" className={s.clear} onClick={() => update([])}>모두 지우기</button>}
         </div>
         {items.length === 0 ? (
@@ -40,9 +40,9 @@ export default function History() {
                       )}
                     </span>
                     <span className={s.meta}>
-                      <span className="chip chipQuiet">근거 {r.hits.length}</span>
+                      {r.graph && <span>관계표</span>}
+                      <span>근거 {r.hits.length}</span>
                       {r.answer && r.answer.citations.length > 0 && <span className="chip chipMarker">인용 {r.answer.citations.length}</span>}
-                      {r.graph && <span className="chip">관계표</span>}
                     </span>
                   </button>
                   <button type="button" className={s.remove} onClick={() => update(removeFromHistory(items, r.question))} aria-label="이 질문 지우기" title="지우기">×</button>

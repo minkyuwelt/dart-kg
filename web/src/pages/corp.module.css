@@ -7,8 +7,10 @@
 /* 회사 머리 판: 이름이 이 페이지의 주인공 */
 .head { padding: 16px 20px 14px; margin-bottom: 10px; }
 .headTitle { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.corpKind { color: var(--ink-2); font-size: 14px; }
+.prevLink { margin-left: 8px; font-size: 13px; color: var(--ink-2); }
 .corpName { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; margin-right: 4px; }
-.facts { display: grid; grid-template-columns: 1fr 1.7fr 0.8fr 0.8fr; gap: 8px 24px; margin: 10px 0 0; }   /* 보고서 이름 칸이 가장 길다 */
+.facts { display: grid; grid-template-columns: 1fr 1.8fr 0.8fr; gap: 8px 24px; margin: 10px 0 0; }   /* 보고서 이름 칸이 가장 길다 */
 @media (max-width: 760px) { .facts { grid-template-columns: 1fr 1fr; } }
 .facts div { min-width: 0; }
 .facts dt { font-size: 13px; color: var(--ink-3); }
@@ -20,13 +22,11 @@
 .tools { flex: 0 0 auto; margin-left: auto; }
 
 /* 머리 판의 절 바로가기: 표 이름과 건수. 0건인 표는 흐리게 */
-.jump { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
-.jumpOn, .jumpOff { display: inline-block; padding: 2px 11px; border-radius: 999px; font-size: 13.5px; text-decoration: none; }
-.jumpOn { background: var(--blue-soft); color: var(--blue); }
-.jumpOn b { font-weight: 700; }
-.jumpOn:hover { background: #dbe4f6; }
-.jumpOff { background: var(--desk); color: var(--ink-3); }
-.jumpOff b { font-weight: 500; }
+.jump { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 14px; }
+.jumpOn { color: var(--blue); text-decoration: none; }
+.jumpOn b { font-weight: 600; color: var(--ink-2); margin-left: 2px; }
+.jumpOn:hover { text-decoration: underline; }
+.jumpOff { color: var(--ink-3); }
 
 /* 긴 표 접기 */
 .more { display: block; width: 100%; padding: 8px 16px; border: 0; border-top: 1px solid var(--rule); background: #f7f8fa; color: var(--blue); font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; border-radius: 0 0 var(--radius) var(--radius); }

@@ -65,13 +65,13 @@ function ServerStatus() {
     return () => c.abort();
   }, []);
   if (srv === null) return <p className={s.status}>서버 확인 중</p>;
-  if (srv === "down") return <p className={`${s.status} ${s.statusBad}`}>서버에 닿지 못함 · {API_URL}</p>;
+  if (srv === "down") return <p className={`${s.status} ${s.statusBad}`}>서버에 닿지 못함 ({API_URL})</p>;
   // 판정과 문제 문구는 서버(/health)가 만든다. 화면은 받은 것을 그대로 (코드 리뷰 A3)
   return (
     <p className={`${s.status} ${srv.status !== "ok" ? s.statusBad : ""}`}>
-      공시 {srv.documents_with_chunks?.toLocaleString() ?? "?"}건 색인
-      {srv.llm_key ? "" : " · 답은 자기 OpenAI 키로"}
-      {srv.problems.map((p) => ` · ${p}`).join("")}
+      공시 {srv.documents_with_chunks?.toLocaleString() ?? "?"}건
+      {srv.llm_key ? "" : ", 답은 자기 OpenAI 키로"}
+      {srv.problems.map((p) => `, ${p}`).join("")}
     </p>
   );
 }

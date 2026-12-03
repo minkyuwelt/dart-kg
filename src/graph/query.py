@@ -121,11 +121,26 @@ def _won(v: int) -> str:
     return f"{v:,}원"
 
 
+def won_label(v: float) -> str:
+    """화면용 짧은 금액: 14,821,513,000,000 → '14.82조 원', 120,000,000,000 → '1,200억 원'.
+    LLM 맥락(value)은 원 단위 그대로 두고, 화면에 보낼 value_label에만 쓴다 (답의 숫자가 표기 때문에 바뀌지 않게)."""
+    a = abs(v)
+    if a >= 1e12:
+        return f"{v / 1e12:,.2f}조 원"
+    if a >= 1e10:
+        return f"{v / 1e8:,.0f}억 원"
+    if a >= 1e8:
+        return f"{v / 1e8:,.1f}억 원"
+    if a >= 1e4:
+        return f"{v / 1e4:,.0f}만 원"
+    return f"{v:,.0f}원"
+
+
 def _fin_fact(s: StepResult, year: str, label: str, value: int, rcept_no: str, how: str) -> dict:
     corp, name = s.params["corp"], s.params["corp_name"]
     stlm = f"{year}-12-31"
     return {"src": name, "src_key": corp, "rel": "FINANCIAL", "dst": f"{label} ({year} 사업연도)", "dst_key": None, "dst_has_corp_code": False,
-            "value": f"{_won(value)} ({how})", "src_corp_code": corp, "dst_corp_code": None,
+            "value": f"{_won(value)} ({how})", "value_label": f"{won_label(value)} ({how})", "src_corp_code": corp, "dst_corp_code": None,
             "valid_from": stlm, "valid_to": stlm, "source_rcept_no": rcept_no, "source_table": "financial_account", "template": s.template,
             "evidence_key": f"financial_account:{s.params.get('fs_div_used')}"}   # 근거 섹션은 연결/별도에 따라 (templates.EVIDENCE_SECTIONS)
 
@@ -215,12 +230,13 @@ def execute(driver, plan: Plan, database: str = "neo4j", con=None) -> list[StepR
 # 관계 종류(0011 결정 2)의 화면 이름. 모르는 종류는 코드 그대로
 REL_LABELS = {"OWNS": "출자", "HOLDS_POSITION": "임원", "FORMERLY": "옛 이름", "FILED": "제출", "FINANCIAL": "재무 숫자"}
 
-def _value(rel: dict) -> str:
+def _value(rel: dict, short: bool = False) -> str:
+    """관계 한 줄의 값. short=True면 화면용(금액을 조·억으로). LLM 맥락에는 short=False(원 단위 그대로)."""
     t = rel.get("type")
     if t == "OWNS":
         parts = [f"{rel['pct']}%" if rel.get("pct") is not None else "지분율 없음"]
         if rel.get("book_value") is not None:
-            parts.append(f"장부가액 {rel['book_value']:,}원")
+            parts.append(f"장부가액 {won_label(rel['book_value']) if short else format(rel['book_value'], ',') + '원'}")
         if rel.get("relate"):
             parts.append(rel["relate"])
         return ", ".join(parts)
@@ -252,7 +268,7 @@ def relation_rows(steps: list[StepResult]) -> list[dict]:
                 if rel.get("start_key") == b["key"]:
                     a, b = b, a  # 위로 따라간 경로는 노드 순서가 (회사 ← 주주)라서 관계 방향(주주 → 회사)으로 뒤집는다
                 rows.append({"src": a["name"], "src_key": a["key"], "rel": rel.get("type"), "dst": b["name"], "dst_key": b["key"],
-                             "dst_has_corp_code": b.get("has_corp_code"), "value": _value(rel),
+                             "dst_has_corp_code": b.get("has_corp_code"), "value": _value(rel), "value_label": _value(rel, short=True),
                              # 화면이 회사 페이지로 이어 주려고 쓴다. Person의 key는 person_id(생년월 포함)라 corp_code 칸에는 Corp만 넣는다
                              "src_corp_code": a["key"] if a.get("label") == "Corp" and a.get("has_corp_code") else None,
                              "dst_corp_code": b["key"] if b.get("label") == "Corp" and b.get("has_corp_code") else None,
@@ -337,7 +353,8 @@ def _max_direct_book_value(s: StepResult) -> dict | None:
         return None
     bv, name = max(direct)
     return {"rule": "직접 출자 중 장부가액 최대", "subject": _start_name(s),
-            "value": f"{name} {bv:,.0f}원 ({bv / 1_000_000:,.0f}백만원, 직접 출자 {len(direct)}곳 중)", "names": [name]}
+            "value": f"{name} {bv:,.0f}원 ({bv / 1_000_000:,.0f}백만원, 직접 출자 {len(direct)}곳 중)",
+            "value_label": f"{name} {won_label(bv)} (직접 출자 {len(direct)}곳 중)", "names": [name]}
 
 
 def _derive_shared(s: StepResult) -> list[dict]:
