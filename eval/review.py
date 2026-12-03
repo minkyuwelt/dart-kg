@@ -23,6 +23,7 @@ JSON을 손으로 고치지 않으므로 따옴표·쉼표 실수가 생기지 �
 
 import argparse
 import json
+from collections import Counter
 import sys
 from datetime import date
 from pathlib import Path
@@ -35,12 +36,14 @@ from src.loaders.duckdb_store import connect
 from src.viewer import viewer_url
 
 PREVIEW_CHARS = 1500
+NO_SECTION = "(파싱된 섹션이 없습니다. 뷰어로 확인하세요)"
 PREVIEW_ROWS = 12
 LINE = "-" * 70
 
 
-def section_preview(con: duckdb.DuckDBPyConnection, rcept_no: str, section: str | None) -> list[str]:
+def section_preview(con: duckdb.DuckDBPyConnection, rcept_no: str, section: str | None) -> list[str] | None:
     """근거 섹션의 원문을 화면용 줄 목록으로. 경로가 정확히 맞는 섹션이 없으면 경로에 그 글자가 든 섹션 중 첫 것.
+    파싱된 섹션이 없으면 None (전에는 안내 문구 한 줄을 돌려줘서 first_preview가 그 문구와 글자 비교로 "없음"을 알아냈다 — 코드 리뷰 C3).
 
     본문 파일(접수번호.xml)을 먼저 보고, 없으면 첨부도 본다. 글 다음에 표를 행 단위 '|'로 잇는다.
     """
@@ -55,7 +58,7 @@ def section_preview(con: duckdb.DuckDBPyConnection, rcept_no: str, section: str 
         [rcept_no, section, section, section, rcept_no],
     ).fetchall()
     if not rows:
-        return ["(파싱된 섹션이 없습니다. 뷰어로 확인하세요)"]
+        return None
     path, text, tables = rows[0]
     out = [f"[{path}]"]
     if text:
@@ -74,15 +77,27 @@ def section_preview(con: duckdb.DuckDBPyConnection, rcept_no: str, section: str 
 WRAP_CHARS = 300
 
 
-def first_preview(con: duckdb.DuckDBPyConnection, rcepts: list[str], section: str | None) -> list[str]:
+def first_preview(con: duckdb.DuckDBPyConnection, rcepts: list[str], section: str | None) -> list[str] | None:
     """근거 보고서를 순서대로 보며 그 섹션이 파싱된 첫 보고서의 원문. 여러 보고서가 근거인 질문(그래프 질문)에서
-    첫 보고서가 파싱되지 않았거나(오래된 분기보고서) 그 섹션이 없을 때 다음 보고서를 본다. 어느 보고서인지 맨 앞에 적는다."""
-    missing = ["(파싱된 섹션이 없습니다. 뷰어로 확인하세요)"]
+    첫 보고서가 파싱되지 않았거나(오래된 분기보고서) 그 섹션이 없을 때 다음 보고서를 본다. 어느 보고서인지 맨 앞에 적는다.
+    어느 보고서에도 없으면 None, 볼 섹션이 없는 질문이면 []."""
     for r in rcepts:
         lines = section_preview(con, r, section)
-        if lines and lines != missing:
+        if lines:
             return ([f"(보고서 {r})"] if len(rcepts) > 1 else []) + lines
-    return missing if section and rcepts else []
+    return None if section and rcepts else []
+
+
+def preview_lines(con: duckdb.DuckDBPyConnection, rcepts: list[str], section: str | None) -> list[str]:
+    """화면에 보여 줄 줄 목록. 원문이 없으면 안내 문구 한 줄."""
+    lines = first_preview(con, rcepts, section)
+    return [NO_SECTION] if lines is None else lines
+
+
+def is_draft_hint(note: str | None) -> bool:
+    """draft.py가 자동으로 적은 '확인할 것: …' 메모인가. 정답을 저장할 때 지운다 (사람이 적은 메모는 남긴다).
+    옛 형식('… 뷰어: URL')도 그대로 받아들인다 — questions.jsonl의 기존 줄은 사람이 확인한 데이터라 고치지 않는다 (코드 리뷰 C2)."""
+    return bool(note) and (note.startswith("확인할 것:") or "뷰어:" in note)
 
 
 def wrap(text: str, width: int = WRAP_CHARS) -> list[str]:
@@ -106,7 +121,7 @@ def question_lines(q: Question, index: int, total: int) -> list[str]:
     for r in q.evidence_rcept_no:
         out.append(f"뷰어: {viewer_url(r)}")
     if q.note:
-        out.append(f"메모: {q.note.split('뷰어:')[0].strip()}")
+        out.append(f"메모: {q.note.split('뷰어:')[0].strip()}")   # 옛 형식 메모 끝의 뷰어 주소는 바로 위에서 이미 보여 줬다
     if q.answer and not q.is_ready:
         out.append(f"초안 답 (DuckDB에서 만든 것, 미확인): {q.answer}")
     return out
@@ -134,7 +149,7 @@ def accept(q: Question, answer: str, questions_path: Path, draft_path: Path) -> 
     """정답을 받은 질문을 ready로 questions.jsonl에 넣는다. 후보 파일에 있던 줄은 지우고, questions.jsonl에 이미 있던 줄은 바꾼다."""
     q.answer = answer
     q.status = "ready"
-    q.note = f"review로 확인 {date.today().isoformat()}" + (f" / {q.note}" if q.note and "뷰어:" not in q.note else "")
+    q.note = f"review로 확인 {date.today().isoformat()}" + (f" / {q.note}" if q.note and not is_draft_hint(q.note) else "")
     new_line = json.dumps(q.to_dict(), ensure_ascii=False)
     lines = read_lines(questions_path)
     if any(line_id(l) == q.id for l in lines):
@@ -179,7 +194,7 @@ def review(con, questions_path: Path, draft_path: Path, todo: list[Question], in
             print_fn("(없음 유형) 뷰어의 본문 검색으로 정말 없는지 확인한 뒤 y를 치세요.")
             preview, shown = [], 0
         else:
-            preview = first_preview(con, q.evidence_rcept_no, q.evidence_section)
+            preview = preview_lines(con, q.evidence_rcept_no, q.evidence_section)
             shown = _show(preview, 0, print_fn)
         while True:
             try:
@@ -196,7 +211,7 @@ def review(con, questions_path: Path, draft_path: Path, todo: list[Question], in
                     print_fn("예: e 12-A. 금융자산과 금융부채의 공정가치   (섹션 경로의 일부. locate로 찾은 경로를 붙이면 됨)")
                     continue
                 q.evidence_section = part
-                preview = first_preview(con, q.evidence_rcept_no, part)
+                preview = preview_lines(con, q.evidence_rcept_no, part)
                 print_fn(f"근거 섹션을 바꿨습니다: {part}")
                 shown = _show(preview, 0, print_fn)
                 continue
@@ -260,9 +275,7 @@ def main(argv=None) -> int:
     if not todo:
         print("정답이 비어 있는 질문이 없습니다. 후보를 더 만들려면 python -m eval.draft --seed")
         return 0
-    by_type = {}
-    for q in todo:
-        by_type[q.type] = by_type.get(q.type, 0) + 1
+    by_type = dict(Counter(q.type for q in todo))
     print(f"정답을 기다리는 질문 {len(todo)}개 {by_type}")
     with connect(read_only=True) as con:
         review(con, args.questions, args.draft, todo)

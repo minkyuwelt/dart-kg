@@ -17,7 +17,6 @@ import duckdb
 
 from src.rag.retrievers.base import BaseRetriever
 from src.rag.retrievers.hit import Hit
-from src.rag.retrievers.filters import guess_corp_code
 from src.graph.load_chunks import FULLTEXT_INDEX, VECTOR_INDEX
 from src.graph.text_normalize import fulltext_query, section_terms, section_vocabulary
 from src.rag.embedding import Embedder
@@ -125,7 +124,7 @@ class Neo4jVectorRetriever(BaseRetriever):
         self.name = f"neo4j-vector-{embedder.name}" + ("-corp" if corp_filter else "")
 
     def search(self, question: str, k: int) -> list[Hit]:
-        corp = guess_corp_code(self.con, question) if (self.corp_filter and self.con is not None) else None
+        corp = self.corp_for(question)
         n = k * self.candidate_factor if corp else k
         vec = self.embedder.encode([question], is_query=True)[0]
         return _hits(self.driver.execute_query(VECTOR_QUERY, n=n, vec=vec, corp=corp, k=k, database_=self.database).records)
@@ -143,7 +142,7 @@ class Neo4jFulltextRetriever(BaseRetriever):
         q = fulltext_query(question, self.section_words)
         if not q:
             return []
-        corp = guess_corp_code(self.con, question) if (self.corp_filter and self.con is not None) else None
+        corp = self.corp_for(question)
         return _hits(self.driver.execute_query(FULLTEXT_QUERY, **fulltext_params(question, q, corp, k, self.section_words), database_=self.database).records)
 
 
@@ -170,7 +169,7 @@ class Neo4jHybridRetriever(BaseRetriever):
         self.section_words = load_section_words(con)   # 섹션 낱말이 없는 질문은 전문검색을 건너뛰고 벡터만 (0004 결정 2, 2026-11-26)
 
     def search(self, question: str, k: int) -> list[Hit]:
-        corp = guess_corp_code(self.con, question) if (self.corp_filter and self.con is not None) else None
+        corp = self.corp_for(question)
         n = self.fetch * self.candidate_factor if corp else self.fetch
         vec = self.embedder.encode([question], is_query=True)[0]
         lists = [[dict(r) for r in self.driver.execute_query(VECTOR_QUERY, n=n, vec=vec, corp=corp, k=self.fetch, database_=self.database).records]]

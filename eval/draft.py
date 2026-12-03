@@ -19,6 +19,7 @@ questions.jsonl로 옮긴다. 정답을 확인할 수 없거나 질문이 어색
 
 import argparse
 import json
+from collections import Counter
 import re
 import sys
 from dataclasses import dataclass
@@ -30,9 +31,10 @@ import duckdb
 from eval.questions import Question
 from src.collectors.corp_code import HOLDING_CORPS
 from src.loaders.duckdb_store import REPO_ROOT, connect
-from src.viewer import VIEWER_URL
 
 DEFAULT_OUT = REPO_ROOT / "eval" / "questions.draft.jsonl"
+# 사업보고서 이름: 앞에 "[기재정정]" 같은 꼬리표가 몇 개 붙어도 되고, 뒤에 "(YYYY.12)". 두 SQL이 같이 쓴다 (코드 리뷰 B8)
+ANNUAL_REPORT_RE = r"^(\[[^\]]*\]\s*)*사업보고서\s*\(\d{4}\.12\)"
 SUBSIDIARY_TEMPLATES = 2
 
 
@@ -100,7 +102,7 @@ def latest_reports(con: duckdb.DuckDBPyConnection, corp_codes: list[str] | None 
                    regexp_extract(d.report_nm, '\\((\\d{4})\\.12\\)', 1) AS year
             FROM disclosure d
             JOIN target_corp t USING (corp_code)
-            WHERE regexp_matches(d.report_nm, '^(\\[[^\\]]*\\]\\s*)*사업보고서\\s*\\(\\d{4}\\.12\\)')
+            WHERE regexp_matches(d.report_nm, ?)
               AND EXISTS (SELECT 1 FROM document_section s WHERE s.rcept_no = d.rcept_no)
         ), ranked AS (
             SELECT *, row_number() OVER (PARTITION BY corp_code, year ORDER BY rcept_dt DESC, rcept_no DESC) AS rn_in_year
@@ -111,10 +113,10 @@ def latest_reports(con: duckdb.DuckDBPyConnection, corp_codes: list[str] | None 
         )
         SELECT corp_code, corp_name, role, rcept_no, year, year_rank FROM per_year WHERE year_rank <= 2
     """
-    params: list = []
+    params: list = [ANNUAL_REPORT_RE]
     if corp_codes:
         sql += " AND corp_code IN (" + ",".join("?" * len(corp_codes)) + ")"
-        params = list(corp_codes)
+        params += list(corp_codes)
     rows = con.execute(sql + " ORDER BY role DESC, corp_name, year_rank", params).fetchall()
     return [dict(zip(("corp_code", "corp_name", "role", "rcept_no", "year", "year_rank"), r)) for r in rows]
 
@@ -196,7 +198,7 @@ def draft_questions(con: duckdb.DuckDBPyConnection, corp_codes: list[str] | None
                 id=f"d{start + len(out):03d}", question=fill_question(t.question, rep["corp_name"], rep["year"]),
                 type=qtype, phase=3, status="draft", answer=None, evidence_rcept_no=[rep["rcept_no"]],
                 evidence_section=path, source=f"draft-{today}/{t.key}",
-                note=f"확인할 것: {t.answer_hint}. 뷰어: {VIEWER_URL.format(rcept_no=rep['rcept_no'])}",
+                note=f"확인할 것: {t.answer_hint}",   # 뷰어 주소는 review가 evidence_rcept_no로 만든다 (코드 리뷰 C2)
             ))
             if max_total and len(out) >= max_total:
                 return out
@@ -225,10 +227,10 @@ def seed_questions(con: duckdb.DuckDBPyConnection) -> list[Question]:
                 """
                 SELECT rcept_no FROM (
                     SELECT rcept_no, row_number() OVER (PARTITION BY corp_code ORDER BY rcept_dt DESC, rcept_no DESC) AS rn
-                    FROM disclosure WHERE corp_code IN (SELECT UNNEST(?)) AND regexp_matches(report_nm, '^(\\[[^\\]]*\\]\\s*)*사업보고서\\s*\\(\\d{4}\\.12\\)')
+                    FROM disclosure WHERE corp_code IN (SELECT UNNEST(?)) AND regexp_matches(report_nm, ?)
                 ) WHERE rn = 1 ORDER BY rcept_no
                 """,
-                [list(HOLDING_CORPS)],
+                [list(HOLDING_CORPS), ANNUAL_REPORT_RE],
             ).fetchall()
             evidence = [r[0] for r in rows]
         out.append(Question(id=s["id"], question=s["question"], type=s["type"], phase=s["phase"], status=s["status"],
@@ -253,9 +255,7 @@ def main(argv=None) -> int:
         questions = (seed_questions(con) if args.seed else []) + draft_questions(
             con, args.corps, args.max, template_keys=args.templates, per_template=args.per_template, start=start)
     args.out.write_text("".join(json.dumps(q.to_dict(), ensure_ascii=False) + "\n" for q in questions), encoding="utf-8")
-    by_type = {}
-    for q in questions:
-        by_type[q.type] = by_type.get(q.type, 0) + 1
+    by_type = dict(Counter(q.type for q in questions))
     print(f"후보 {len(questions)}개 → {args.out.relative_to(REPO_ROOT)}  유형별 {by_type}")
     print("다음: 뷰어에서 정답을 확인해 answer를 채우고 status를 ready로 바꾼 뒤 eval/questions.jsonl로 옮긴다 (eval/README.md)")
     return 0

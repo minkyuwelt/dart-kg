@@ -1,6 +1,7 @@
 """평가 세트 도구 테스트: 질문 형식, 지표, 키워드 기본선, 근거 섹션 찾기, 후보 초안. DART API를 호출하지 않는다."""
 
 import json
+from datetime import date
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from eval.locate import locate
 from eval.metrics import Hit, hit_at_k, reciprocal_rank, score_question, summarize
 from eval.questions import NO_ANSWER, QuestionFormatError, load_questions, parse_question
 from src.rag.retrievers.keyword import KeywordRetriever, tokenize
-from eval.review import first_preview, line_id, pending, read_lines, review, section_preview
+from eval.review import NO_SECTION, first_preview, is_draft_hint, line_id, pending, preview_lines, read_lines, review, section_preview
 from eval.run import evaluate
 from src.collectors.corp_code import HOLDING_CORPS
 from src.loaders.duckdb_store import connect, upsert_disclosures
@@ -160,6 +161,10 @@ class RetrieverAndDraftTest(TempDuckDBTestCase):
         self.assertEqual(by_source["largest_holder"].question, "2025년 말 기준 KB금융지주의 최대주주는 누구이고 지분율은 몇 %인가?")
         self.assertIn("1. 최대주주 및 특수관계인의 주식소유 현황", by_source["largest_holder"].evidence_section)
         self.assertTrue(all(q.status == "draft" and q.answer is None for q in drafts))
+        # 메모는 확인할 것만. 뷰어 주소는 review가 접수번호로 만든다 (코드 리뷰 C2)
+        self.assertTrue(all(q.note.startswith("확인할 것:") and "뷰어:" not in q.note for q in drafts))
+        self.assertTrue(is_draft_hint("확인할 것: 최대주주") and is_draft_hint("확인할 것: x. 뷰어: https://x"))
+        self.assertFalse(is_draft_hint("사람이 적은 메모") or is_draft_hint(None))
         previous = [q for q in drafts if q.evidence_rcept_no == [KB_2024]]
         self.assertEqual([(q.type, q.question) for q in previous], [("시점", "2024년 말 기준 KB금융지주의 최대주주는 누구이고 지분율은 몇 %인가?")])
         self.assertEqual([q for q in drafts if q.evidence_rcept_no == ["20250320000001"]], [])  # 파싱 안 된 정정본은 제외
@@ -243,12 +248,14 @@ class ReviewTest(TempDuckDBTestCase):
                                       "rows": [["국민은행", "100", "100", "14,821,721", "-", "-", "100", "14,821,721"]]}])])
         lines = section_preview(self.con, KB_2025, "타법인출자 현황(상세)")
         self.assertIn("  국민은행 | 100 | 14,821,721 | - | 100 | 14,821,721", lines)
-        self.assertEqual(section_preview(self.con, KB_2025, "없는 섹션"), ["(파싱된 섹션이 없습니다. 뷰어로 확인하세요)"])
+        self.assertIsNone(section_preview(self.con, KB_2025, "없는 섹션"))   # 없음은 None (코드 리뷰 C3)
         self.assertEqual(section_preview(self.con, KB_2025, None), [])
         # 근거 보고서가 여럿이면 섹션이 있는 첫 보고서 (앞 보고서가 파싱되지 않았을 때)
         lines = first_preview(self.con, ["20990101000000", KB_2025], "타법인출자 현황(상세)")
         self.assertEqual(lines[0], f"(보고서 {KB_2025})")
-        self.assertEqual(first_preview(self.con, ["20990101000000"], "타법인출자 현황(상세)"), ["(파싱된 섹션이 없습니다. 뷰어로 확인하세요)"])
+        self.assertIsNone(first_preview(self.con, ["20990101000000"], "타법인출자 현황(상세)"))
+        self.assertEqual(preview_lines(self.con, ["20990101000000"], "타법인출자 현황(상세)"), [NO_SECTION])
+        self.assertEqual(first_preview(self.con, [], None), [])
 
     def test_pending_lists_drafts_from_both_files_and_review_loop_writes_answers(self):
         todo = pending(self.questions, self.draft, None, None)
@@ -261,7 +268,8 @@ class ReviewTest(TempDuckDBTestCase):
         self.assertEqual(set(qs), {"n001", "d001"})
         self.assertTrue(qs["n001"].is_ready and qs["n001"].answer == NO_ANSWER)
         self.assertEqual((qs["d001"].status, qs["d001"].answer), ("ready", "국민연금공단 8.4%"))
-        self.assertTrue(qs["d001"].note.startswith("review로 확인"))
+        self.assertEqual(qs["d001"].note, f"review로 확인 {date.today().isoformat()}")   # 옛 형식('뷰어:' 포함) 초안 메모는 지운다
+        self.assertIn("메모: 확인할 것: 최대주주.", printed)
         self.assertEqual([line_id(l) for l in read_lines(self.draft)], ["d002"])  # 저장·삭제된 줄은 빠지고 건너뛴 것만 남음
         self.assertTrue(any("KB금융지주는 금융지주회사입니다." in p for p in printed))  # 원문이 화면에 나옴
         self.assertEqual(pending(self.questions, self.draft, None, None)[0].id, "d002")  # 다음 실행은 남은 것부터

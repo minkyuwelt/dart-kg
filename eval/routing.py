@@ -4,7 +4,7 @@
 구분할 수 없다. 라우팅 표를 먼저 만들어 두면 답이 틀린 질문에서 어느 단계 책임인지 바로 보인다.
 
 기대값 (판정은 맞음 / 허용 / 틀림 셋)
-- 그래프 질문(g01~g12): 0011 결정 4의 표. `eval/graph_draft.py`의 SPECS가 쓰는 풀이 이름(solver)으로 템플릿 목록을 정한다 (`SOLVER_TEMPLATES`).
+- 그래프 질문(g01~g12): 0011 결정 4의 표. `eval/graph_draft.py`의 SPECS가 쓰는 풀이(solver)에 적힌 템플릿 목록(`SOLVERS[...].templates`).
 - 일반 질문(Phase 3, '없음' 포함): 템플릿 없음(그래프를 쓰지 않음)이 맞음. 그래프로 가면 틀림.
   단, **한 회사의 한 시점 최대주주·임원**을 묻는 일반 질문(예: "2025년 말 기준 우리은행의 최대주주는?")이 `facts_at`(T7)로 가면 '허용'이다.
   T7은 바로 그 질문용 템플릿이고 관계 표에 답이 그대로 있다. 2026-11-26 첫 측정에서 LLM 고르기가 이런 질문 19개를 모두 T7로 보냈고,
@@ -29,7 +29,7 @@ from pathlib import Path
 
 import duckdb
 
-from eval.graph_draft import SPECS
+from eval.graph_draft import SOLVERS, SPECS
 from eval.questions import DEFAULT_QUESTIONS, Question, load_questions
 from src.graph.load_relations import load_lineage
 from src.graph.router import Plan, route
@@ -37,21 +37,8 @@ from src.loaders.duckdb_store import REPO_ROOT, connect
 
 RESULTS_DIR = REPO_ROOT / "eval" / "results"
 
-# graph_draft의 풀이 이름 → 라우터가 골라야 하는 템플릿 순서 (0011 결정 4 표)
-SOLVER_TEMPLATES: dict[str, list[str]] = {
-    "holder_chain": ["holder_chain"],
-    "holder_then_owned": ["holder_chain", "descendants"],
-    "holder_then_title": ["holder_chain", "facts_at"],
-    "descendants_count": ["descendants"],
-    "indirect_only": ["descendants"],
-    "unresolved_count": ["descendants"],
-    "lineage": ["corp_lineage"],
-    "lineage_holders": ["corp_lineage", "facts_at"],
-    "shared_outside_holdings": ["shared_positions"],
-    "shared_in_group": ["shared_positions"],
-    "person_history": ["person_history"],
-}
-EXPECTED_BY_ID: dict[str, list[str]] = {s.id: SOLVER_TEMPLATES[s.solver] for s in SPECS}
+# 질문 id → 라우터가 골라야 하는 템플릿 순서. 풀이 표(graph_draft.SOLVERS)에 적힌 것을 그대로 쓴다
+EXPECTED_BY_ID: dict[str, list[str]] = {s.id: SOLVERS[s.solver].templates for s in SPECS}
 
 
 # 일반 질문이 그래프로 가도 괜찮은 꼴 → 허용 템플릿. 질문 글의 꼴로 정한다
