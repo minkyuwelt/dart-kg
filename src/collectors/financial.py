@@ -6,7 +6,7 @@
 파라미터는 주요정보 API(src/collectors/report_detail.py)와 같은 corp_code, bsns_year, reprt_code에
 **fs_div**가 하나 더 붙는다. 필수이고 값은 CFS(연결)·OFS(별도) 둘뿐이라, 보고서 하나에 2건을 부른다.
 
-2026-12-03 KB금융 2025 사업보고서 CFS 실제 응답(tests/fixtures/fnlttSinglAcntAll_kb_2025_cfs.json)에서 확인한 것:
+2026-12-03 하나금융지주(00547583) 2025 사업보고서 CFS 실제 응답(tests/fixtures/fnlttSinglAcntAll_hana_2025_cfs.json)에서 확인한 것:
 - 행 칸 17개: rcept_no, reprt_code, bsns_year, corp_code, sj_div, sj_nm, account_id, account_nm, account_detail,
   thstrm_nm, thstrm_amount, frmtrm_nm, frmtrm_amount, bfefrmtrm_nm, bfefrmtrm_amount, ord, currency
 - 포괄손익계산서(CIS) 행에만 thstrm_add_amount(당기 누적 금액)가 하나 더 있다. 사업보고서에서는 빈 문자열이고,

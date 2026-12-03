@@ -2,7 +2,7 @@
 
 확인하는 것
 1) 요청 파라미터에 fs_div가 들어가고, 잘못된 fs_div·reprt_code는 호출 전에 막는다
-2) KB금융 2025 CFS 실제 응답 fixture의 모양: 17칸(+CIS만 thstrm_add_amount), 272행, 재무제표 종류 네 가지, 최신 정정본 rcept_no
+2) 하나금융지주 2025 CFS 실제 응답 fixture의 모양: 17칸(+CIS만 thstrm_add_amount), 272행, 재무제표 종류 네 가지, 최신 정정본 rcept_no
 3) 금액 문자열 → 정수 변환. 빈 문자열은 None, 숫자가 아니면 ValueError
 """
 
@@ -20,8 +20,8 @@ from src.collectors.financial import (
     parse_amount,
 )
 
-FIXTURE = Path(__file__).parent / "fixtures" / "fnlttSinglAcntAll_kb_2025_cfs.json"
-KB = "00547583"
+FIXTURE = Path(__file__).parent / "fixtures" / "fnlttSinglAcntAll_hana_2025_cfs.json"
+HANA = "00547583"
 
 
 def load_fixture() -> dict:
@@ -32,23 +32,23 @@ class FetchTest(unittest.TestCase):
     def test_calls_endpoint_with_fs_div(self):
         body = load_fixture()
         with mock.patch("src.collectors.financial.get_json", return_value=body) as get_json:
-            page = fetch_financial_statements("KEY", KB, "2025", "11011", "CFS")
+            page = fetch_financial_statements("KEY", HANA, "2025", "11011", "CFS")
         get_json.assert_called_once_with(
-            ENDPOINT, "KEY", {"corp_code": KB, "bsns_year": "2025", "reprt_code": "11011", "fs_div": "CFS"}
+            ENDPOINT, "KEY", {"corp_code": HANA, "bsns_year": "2025", "reprt_code": "11011", "fs_div": "CFS"}
         )
         self.assertEqual(page.endpoint, ENDPOINT)
-        self.assertEqual(page.request_key, f"bsns_year=2025&corp_code={KB}&fs_div=CFS&reprt_code=11011")
+        self.assertEqual(page.request_key, f"bsns_year=2025&corp_code={HANA}&fs_div=CFS&reprt_code=11011")
         self.assertNotIn("KEY", page.request_key)
         self.assertIs(page.body, body)
 
     def test_rejects_bad_fs_div_and_reprt_code_before_calling(self):
         with mock.patch("src.collectors.financial.get_json") as get_json:
             with self.assertRaises(ValueError):
-                fetch_financial_statements("KEY", KB, "2025", "11011", "cfs")
+                fetch_financial_statements("KEY", HANA, "2025", "11011", "cfs")
             with self.assertRaises(ValueError):
-                fetch_financial_statements("KEY", KB, "2025", "11011", "ALL")
+                fetch_financial_statements("KEY", HANA, "2025", "11011", "ALL")
             with self.assertRaises(ValueError):
-                fetch_financial_statements("KEY", KB, "2025", "99999", "CFS")
+                fetch_financial_statements("KEY", HANA, "2025", "99999", "CFS")
         get_json.assert_not_called()
 
 
@@ -77,7 +77,7 @@ class FixtureShapeTest(unittest.TestCase):
     def test_statement_kinds_and_latest_amendment(self):
         self.assertEqual(sorted({r["sj_div"] for r in self.rows}), ["BS", "CF", "CIS", "SCE"])
         self.assertEqual({r["rcept_no"] for r in self.rows}, {"20260814004019"})
-        self.assertEqual({(r["corp_code"], r["bsns_year"], r["reprt_code"]) for r in self.rows}, {(KB, "2025", "11011")})
+        self.assertEqual({(r["corp_code"], r["bsns_year"], r["reprt_code"]) for r in self.rows}, {(HANA, "2025", "11011")})
 
     def test_amounts_parse_and_empty_means_null(self):
         empties = 0
@@ -91,7 +91,7 @@ class FixtureShapeTest(unittest.TestCase):
                     self.assertIsInstance(parsed, int)
         self.assertGreater(empties, 0, "빈 금액이 하나는 있어야 '빈 문자열 → None' 규칙이 검사된다")
 
-    def test_kb_2025_totals(self):
+    def test_hana_2025_totals(self):
         """0015 결정 3의 ROE 검산에 쓴 숫자. 자산·자본은 BS, 순이익은 CIS에서만 읽는다."""
         def one(sj_div, account_id):
             found = [r for r in self.rows if r["sj_div"] == sj_div and r["account_id"] == account_id]

@@ -14,7 +14,7 @@ from src.graph import query as Q
 from src.graph.router import route
 from src.loaders.duckdb_store import connect
 from tests.helpers import FakeResult, TempDuckDBTestCase
-from tests.test_financial_ratio import KB, R2025, fixture, load
+from tests.test_financial_ratio import HANA, R2025, fixture, load
 
 BANK = "00000011"
 TODAY = date(2026, 12, 3)
@@ -34,10 +34,10 @@ class GraphFinancialsTest(TempDuckDBTestCase):
         super().setUp()
         self.con = connect()
         self.addCleanup(self.con.close)
-        for code, name in ((KB, "KB금융지주"), (BANK, "KB국민은행")):
+        for code, name in ((HANA, "하나금융지주"), (BANK, "하나은행")):
             self.con.execute("INSERT INTO corp VALUES (?, ?, NULL, NULL, now())", [code, name])
-        self.con.execute("INSERT INTO target_corp VALUES (?, 'KB금융지주', 'holding', NULL, NULL, NULL, '2025', now())", [KB])
-        self.con.execute("INSERT INTO target_corp VALUES (?, 'KB국민은행', 'subsidiary', ?, 100.0, NULL, '2025', now())", [BANK, KB])
+        self.con.execute("INSERT INTO target_corp VALUES (?, '하나금융지주', 'holding', NULL, NULL, NULL, '2025', now())", [HANA])
+        self.con.execute("INSERT INTO target_corp VALUES (?, '하나은행', 'subsidiary', ?, 100.0, NULL, '2025', now())", [BANK, HANA])
         load(self.con, fixture(), "CFS")
 
     def step(self, q):
@@ -47,18 +47,18 @@ class GraphFinancialsTest(TempDuckDBTestCase):
         return plan.steps[0].params
 
     def test_router(self):
-        self.assertEqual(self.step("KB금융지주의 ROE 추이는?"), {"corp": KB, "years": None, "fs_div": None})
-        self.assertEqual(self.step("KB금융지주 2024년과 2025년 별도 자산총계는?"), {"corp": KB, "years": ["2024", "2025"], "fs_div": "OFS"})
-        self.assertEqual(self.step("KB국민은행의 재무 건전성은 어떤가?")["corp"], BANK)
-        for q in ("KB금융지주가 2025년 사업보고서에서 제시한 2027년 예상 당기순이익은 얼마인가?",
-                  "2025년 말 기준 KB국민은행의 BIS 총자본비율은 몇 %인가?", "KB금융지주의 부채비율은?",
+        self.assertEqual(self.step("하나금융지주의 ROE 추이는?"), {"corp": HANA, "years": None, "fs_div": None})
+        self.assertEqual(self.step("하나금융지주 2024년과 2025년 별도 자산총계는?"), {"corp": HANA, "years": ["2024", "2025"], "fs_div": "OFS"})
+        self.assertEqual(self.step("하나은행의 재무 건전성은 어떤가?")["corp"], BANK)
+        for q in ("하나금융지주가 2025년 사업보고서에서 제시한 2027년 예상 당기순이익은 얼마인가?",
+                  "2025년 말 기준 하나은행의 BIS 총자본비율은 몇 %인가?", "하나금융지주의 부채비율은?",
                   "ROE가 가장 높은 금융지주는?"):   # 회사가 없으면 규칙이 고르지 않는다
             plan = route(q, self.con, today=TODAY)
             self.assertFalse(plan and plan.steps[0].template == "financials", q)
 
     def test_context_facts_and_ratios(self):
         driver = EvidenceDriver()
-        ctx = Q.build_context("KB금융지주 2025년 ROE는?", driver, self.con, today=TODAY)
+        ctx = Q.build_context("하나금융지주 2025년 ROE는?", driver, self.con, today=TODAY)
         self.assertEqual(ctx.plan.rule, "재무 숫자")
         self.assertEqual({r["rel"] for r in ctx.relations}, {"FINANCIAL"})
         self.assertEqual({r["source_rcept_no"] for r in ctx.relations}, {R2025})
@@ -77,15 +77,15 @@ class GraphFinancialsTest(TempDuckDBTestCase):
         self.assertIn("요약재무정보", driver.calls[0]["sections"])
 
     def test_missing_year_uses_next_report_frmtrm(self):
-        ctx = Q.build_context("KB금융지주 2024년 자산총계는?", EvidenceDriver(), self.con, today=TODAY)
+        ctx = Q.build_context("하나금융지주 2024년 자산총계는?", EvidenceDriver(), self.con, today=TODAY)
         self.assertEqual([(r["dst"], r["value"]) for r in ctx.relations if r["dst"].startswith("자산총계")],
                          [("자산총계 (2024 사업연도)", "637,847,513,000,000원 (연결, 2025 사업보고서의 전기 칸)")])
         self.assertTrue(any("2024 사업연도 재무제표는 수집된 자료에 없음" in d["value"] for d in ctx.derived))
 
     def test_fs_div_fallback_and_no_data(self):
-        ctx = Q.build_context("KB금융지주 별도 기준 ROE는?", EvidenceDriver(), self.con, today=TODAY)
+        ctx = Q.build_context("하나금융지주 별도 기준 ROE는?", EvidenceDriver(), self.con, today=TODAY)
         self.assertEqual(ctx.steps[0].params["fs_div_used"], "CFS")
         self.assertTrue(any("별도 재무제표가 없어 연결로" in d["value"] for d in ctx.derived))
-        empty = Q.build_context("KB국민은행 ROE는?", EvidenceDriver(), self.con, today=TODAY)
+        empty = Q.build_context("하나은행 ROE는?", EvidenceDriver(), self.con, today=TODAY)
         self.assertEqual(empty.relations, [])
         self.assertIn("재무 숫자가 없습니다", empty.derived[0]["value"])

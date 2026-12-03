@@ -1,6 +1,6 @@
 """재무 비율 뷰(financial_ratio, sql/schema.sql)와 읽기 함수(src/loaders/financial_ratio.py) 테스트. DART API를 호출하지 않는다.
 
-확인하는 것 (fixture = KB금융 2025 사업보고서 연결, 272행)
+확인하는 것 (fixture = 하나금융지주 2025 사업보고서 연결, 272행)
 1) 2025만 있을 때: 전년 값은 그 보고서의 전기 칸(prev_source=frmtrm). ROE는 지배주주 순이익 ÷ 평균 자본총계 ≈ 8.97% (0015 검산 9.0%)
 2) 전년 보고서가 있으면 그 보고서의 당기 값을 쓴다(prev_report) — 전기 칸과 값이 달라도
 3) CIS가 없고 IS만 있으면 IS의 당기순이익. 별도(OFS)는 지배주주 순이익이 있어도 당기순이익으로 ROE(roe_basis=total)
@@ -17,11 +17,11 @@ from src.loaders.financial_ratio import default_fs_div, financial_table, ratio_r
 from src.loaders.financials import normalize_rows, upsert_financial_accounts
 from tests.helpers import TempDuckDBTestCase
 
-KB = "00547583"
+HANA = "00547583"
 BANK = "00000001"
 R2025 = "20260814004019"
 R2024 = "20250314000001"
-FIXTURE = Path(__file__).parent / "fixtures" / "fnlttSinglAcntAll_kb_2025_cfs.json"
+FIXTURE = Path(__file__).parent / "fixtures" / "fnlttSinglAcntAll_hana_2025_cfs.json"
 
 
 def fixture() -> dict:
@@ -56,7 +56,7 @@ class FinancialRatioViewTest(TempDuckDBTestCase):
         self.con = connect()
         self.addCleanup(self.con.close)
 
-    def row(self, corp=KB, year="2025", fs_div="CFS") -> dict:
+    def row(self, corp=HANA, year="2025", fs_div="CFS") -> dict:
         rows = ratio_rows(self.con, corp, fs_div, [year])
         self.assertEqual(len(rows), 1)
         return rows[0]
@@ -122,8 +122,8 @@ class FinancialTableTest(TempDuckDBTestCase):
         super().setUp()
         self.con = connect()
         self.addCleanup(self.con.close)
-        self.con.execute("INSERT INTO target_corp VALUES (?, 'KB금융', 'holding', NULL, NULL, NULL, '2025', now())", [KB])
-        self.con.execute("INSERT INTO target_corp VALUES (?, '어느은행', 'subsidiary', ?, 100, NULL, '2025', now())", [BANK, KB])
+        self.con.execute("INSERT INTO target_corp VALUES (?, '하나금융지주', 'holding', NULL, NULL, NULL, '2025', now())", [HANA])
+        self.con.execute("INSERT INTO target_corp VALUES (?, '어느은행', 'subsidiary', ?, 100, NULL, '2025', now())", [BANK, HANA])
 
     def test_default_fs_div(self):
         self.assertEqual(default_fs_div("holding", ["CFS", "OFS"]), "CFS")
@@ -134,7 +134,7 @@ class FinancialTableTest(TempDuckDBTestCase):
     def test_table_and_no_data(self):
         load(self.con, fixture(), "CFS")
         load(self.con, variant(fixture(), edit=None), "OFS")
-        t = financial_table(self.con, KB)
+        t = financial_table(self.con, HANA)
         self.assertEqual(t["default_fs_div"], "CFS")
         self.assertEqual([len(t["fs_divs"]["CFS"]), len(t["fs_divs"]["OFS"])], [1, 1])
         self.assertIsNone(t["note"])
