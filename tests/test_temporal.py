@@ -254,6 +254,50 @@ class PersonMergeTest(TempDuckDBTestCase):
         self.assertTrue(all(len(g) >= 2 for g in groups))
 
 
+class OmittedInterimInvestmentTest(TempDuckDBTestCase):
+    """1·3분기 보고서의 출자 표가 '-' 한 줄뿐이면 "표 생략": 앞 행을 닫지 않는다. 반기·사업보고서의 '-'는 "출자 없음"으로 닫는다.
+
+        A: 사업 2024.12 (가상투자 10%) → 1분기 2025.03 '-' → 반기 2025.06 (가상투자 12%) → 3분기 2025.09 '-'
+        B: 사업 2024.12 (가상투자 10%) → 반기 2025.06 '-' (생략할 수 없는 보고서 → 출자 없음)
+    """
+    REPORTS = [  # (회사, 사업연도, 보고서종류, 접수번호, 기준일, 출자 대상, 지분율)
+        (A, "2024", "11011", "20250315000001", "2024-12-31", "㈜가상투자", "10"),
+        (A, "2025", "11013", "20250515000001", "2025-03-31", "-", "-"),
+        (A, "2025", "11012", "20250814000001", "2025-06-30", "㈜가상투자", "12"),
+        (A, "2025", "11014", "20251114000001", "2025-09-30", "-", "-"),
+        (B, "2024", "11011", "20250315000002", "2024-12-31", "㈜가상투자", "10"),
+        (B, "2025", "11012", "20250814000002", "2025-06-30", "-", "-"),
+    ]
+
+    def setUp(self):
+        super().setUp()
+        with connect() as con:
+            for corp, year, code, rcept, stlm, name, rate in self.REPORTS:
+                key = make_request_key({"corp_code": corp, "bsns_year": year, "reprt_code": code, "rcept_no": rcept})
+                save_raw(con, INVESTMENT_ENDPOINT, key, {"status": "000", "list": [investment(name, rate, stlm, rcept, corp_code=corp)]})
+            self.stats = rebuild_investments(con)
+
+    def rows(self, corp):
+        with connect(read_only=True) as con:
+            return con.execute("SELECT investee_name, valid_from, valid_to FROM investment WHERE investor_corp_code = ? "
+                               "ORDER BY valid_from", [corp]).fetchall()
+
+    def test_interim_placeholder_does_not_close_previous_rows(self):
+        self.assertEqual(self.rows(A), [("가상투자", date(2024, 12, 31), date(2025, 6, 30)),   # 1분기 '-'를 건너 반기까지
+                                        ("가상투자", date(2025, 6, 30), None)])                 # 3분기 '-' 뒤에도 유효
+        self.assertEqual(self.stats["omitted_interim_tables"], 2)
+
+    def test_half_year_placeholder_means_no_investment(self):
+        self.assertEqual(self.rows(B), [("가상투자", date(2024, 12, 31), date(2025, 6, 30)), ("-", date(2025, 6, 30), None)])
+
+    def test_as_of_in_interim_quarter_sees_last_full_table(self):
+        from src.loaders.as_of import investments_as_of
+        with connect(read_only=True) as con:
+            for d, pct in ((date(2025, 4, 30), 10.0), (date(2025, 11, 30), 12.0)):
+                with self.subTest(as_of=d):
+                    self.assertEqual([(r["investee_name"], r["pct"]) for r in investments_as_of(con, A, d)], [("가상투자", pct)])
+
+
 def save_report(con, corp, year, code, rcept, stlm) -> None:
     """보고서 하나의 임원·출자·최대주주 원본 응답을 넣는다. 1분기 보고서에는 최대주주 표를 넣지 않는다(우리벤처파트너스 2024.03처럼)."""
     key = make_request_key({"corp_code": corp, "bsns_year": year, "reprt_code": code, "rcept_no": rcept})

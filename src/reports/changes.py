@@ -35,6 +35,7 @@ from pathlib import Path
 import duckdb
 
 from src.loaders.duckdb_store import REPO_ROOT, connect
+from src.loaders.investments import is_placeholder_name
 
 from src.viewer import VIEWER_URL  # noqa: F401  (text_changes가 여기서 가져간다)
 PCT_THRESHOLD = 0.1  # 지분율 변화로 치는 최소 차이(%p). 0012 참고
@@ -86,10 +87,7 @@ class ReportChanges:
         return sum(1 for c in self.changes if c.kind == kind)
 
 
-def _is_placeholder(name) -> bool:
-    """출자 대상 이름이 '-'·'해당사항 없음'·빈 값이면 표에 내용이 없다는 자리 표시 행."""
-    s = (name or "").strip()
-    return s in ("", "-", "해당사항 없음", "해당없음")
+_is_placeholder = is_placeholder_name   # 자리 표시 행 판정은 적재(src/loaders/investments.py)와 같은 것을 쓴다
 
 
 def _pct(v) -> str:
