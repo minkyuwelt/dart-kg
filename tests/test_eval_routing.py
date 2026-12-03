@@ -5,6 +5,7 @@
 2) 규칙만으로 그래프 질문은 맞고, 일반 질문은 그래프로 가지 않는다 → 요약 수
 3) picker는 규칙이 못 고른 질문에서만 불리고, 일반 질문을 그래프로 보내면 틀린 것으로 센다
 4) markdown 표는 틀린 줄과 그래프 질문만 적는다
+5) 재무 질문(type '재무', 0015)은 financials가 맞고, '없음' 유형의 예측치 질문은 재무로 가지 않는다
 """
 
 import unittest
@@ -101,6 +102,13 @@ class RoutingTest(TempDuckDBTestCase):
         self.assertIn("일반 질문: 그래프 안 씀 5/6", md)
         self.assertIn("| g04 | 계층 | descendants | descendants |", md)
         self.assertNotIn("d001", md)   # 맞은 일반 질문은 표에서 뺀다
+
+    def test_financial_questions_expect_financials(self):
+        rows = R.route_all([q("f1", "KB금융지주의 2025년 연결 기준 ROE는 몇 %인가?", "재무"),
+                            q("f2", "우리은행의 2025년 말 별도 기준 자기자본비율은 몇 %인가?", "재무"),
+                            q("n1", "하나금융지주가 2025년 사업보고서에서 제시한 2027년 예상 당기순이익은 얼마인가?", "없음")], self.con, today=TODAY)
+        self.assertEqual([(r.expected, r.got, r.verdict) for r in rows],
+                         [(["financials"], ["financials"], "맞음"), (["financials"], ["financials"], "맞음"), ([], [], "맞음")])
 
 
 if __name__ == "__main__":

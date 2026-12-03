@@ -3,7 +3,7 @@
 한 줄에 질문 하나(JSON). 칸:
 - id              "q001"처럼 고유. 결과 파일에서 질문을 가리키는 열쇠
 - question        자연어 질문
-- type            정형표 / 서술 / 시점 / 없음 / 다중경로  (유형별 점수를 따로 보기 위해)
+- type            정형표 / 서술 / 시점 / 없음 / 다중경로 / 재무  (유형별 점수를 따로 보기 위해. 재무 = 재무제표 숫자·비율, 0015 — 라우터 T9 financials로 가야 맞음)
 - phase           3 (RAG만으로 답할 수 있음) / 4 (그래프가 필요함. 검색이 근거 공시를 찾는지만 잰다)
 - status          ready (사람이 뷰어에서 정답·근거를 확인함) / draft (초안. 실행에서 건너뜀)
 - answer          정답. type이 "없음"이면 "공시에 없음"
@@ -23,7 +23,7 @@ from pathlib import Path
 from src.loaders.duckdb_store import REPO_ROOT
 
 DEFAULT_QUESTIONS = REPO_ROOT / "eval" / "questions.jsonl"
-TYPES = ("정형표", "서술", "시점", "없음", "다중경로")
+TYPES = ("정형표", "서술", "시점", "없음", "다중경로", "재무")
 STATUSES = ("ready", "draft")
 GRAPH_KINDS = ("추론", "계층", "의미", "통합")
 NO_ANSWER = "공시에 없음"

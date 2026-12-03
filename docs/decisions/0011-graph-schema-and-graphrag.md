@@ -89,6 +89,7 @@ phase3.md 11절 그대로다. 조사(phase4-research 5절 1)에서 이 범위를
 | T6 `corp_lineage` | 이름 목록 + `FORMERLY` | ≤2 | g07·g08·g09 |
 | T7 `facts_at` | 한 회사의 그 시점 최대주주·임원 (1-hop) | 1 | g03·g08 |
 | T8 `evidence_chunks` | 결과 행의 `source_rcept_no` → Document → 그 섹션의 Chunk | 2 | 모든 템플릿 뒤에 붙음 |
+| T9 `financials` | (2026-12-03 추가, 0015) Neo4j가 아니라 DuckDB 뷰 `financial_ratio`를 읽는 단계. 공시 숫자는 관계 행(FINANCIAL), 비율은 파생 값. 규칙으로만 고른다(picker 목록에 없음) | — | 평가 f001~f005(type `재무`) |
 
 - **시점 필터는 Cypher 조각 하나를 상수로** 두고 모든 템플릿이 재사용한다: `r.valid_from <= $as_of AND (r.valid_to IS NULL OR r.valid_to > $as_of) AND r.superseded_by IS NULL` (`src/loaders/as_of.py`의 `AS_OF_FILTER`와 같은 뜻).
 - **라우터:** ① 규칙(단어 패턴: "최대주주의 최대주주", "손자회사", "겸", "옛 이름" …)으로 템플릿을 고른다 → ② 못 고르면 LLM에게 "템플릿 1~8 중 몇 번인가, 없으면 0"만 묻는다(고르기만, 질의는 쓰지 않음) → ③ 0이면 그래프 없이 Phase 3 검색만.

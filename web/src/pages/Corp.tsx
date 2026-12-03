@@ -1,9 +1,10 @@
 // 회사 페이지 (0013 세 번째 페이지). 회사 하나를 고르면 기준일의 임원·최대주주·출자·겸직 표 자리와 지분 추이를 한 장으로.
 // API(/corps/{corp_code})가 한 번에 주는 것을 그대로 표로 보여 준다. 화면이 하는 것은 숫자 표기(원 → 억 원)와 "분기 행 접기"뿐.
-// 돕는 질문(usecases 2절): 1 그 시점 대표·최대주주, 6 이 자회사의 지분율·장부가액이 해마다 어떻게 변했나, 3 겸직.
+// 돕는 질문(usecases 2절): 1 그 시점 대표·최대주주, 6 이 자회사의 지분율·장부가액이 해마다 어떻게 변했나, 3 겸직, 11 재무 숫자 추이(0015).
+// 재무 표는 따로 받는다(/corps/{corp_code}/financials) — 기준일과 상관없는 연도별 숫자라, 기준일을 바꿔도 다시 받지 않는다.
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { corpPage, type ConcurrentPosition, type CorpPage, type Executive, type Investment, type Ref, type Shareholder, type StakePoint } from "../api";
+import { corpPage, financials, type ConcurrentPosition, type CorpPage, type Executive, type Financials, type FsDiv, type Investment, type Ref, type Shareholder, type StakePoint } from "../api";
 import CorpSelect from "../components/CorpSelect";
 import DateChip from "../components/DateChip";
 import GroupMap from "../components/GroupMap";
@@ -14,7 +15,7 @@ import s from "./corp.module.css";
 const today = () => new Date().toISOString().slice(0, 10);
 
 // 머리 판의 바로가기 순서 = 아래 표 순서. 표가 길어도 어디에 무엇이 몇 건인지 머리에서 먼저 보인다
-const SECTIONS = [["stakes", "지분 추이"], ["shareholders", "최대주주"], ["executives", "임원"], ["concurrent_positions", "겸직 표 자리"], ["investments", "출자"]] as const;
+const SECTIONS = [["financials", "재무"], ["stakes", "지분 추이"], ["shareholders", "최대주주"], ["executives", "임원"], ["concurrent_positions", "겸직 표 자리"], ["investments", "출자"]] as const;
 type SectionId = (typeof SECTIONS)[number][0];
 // 표 한 판에 처음 보이는 줄 수. 넘치면 "모두 보기"
 const ROWS = 8;
@@ -40,6 +41,8 @@ export default function CorpPageView() {
   const { corps: corpList, groups } = useCorps();
   // 회사·기준일이 바뀌면 다시 받는다. 다른 회사의 표가 남아 보이지 않게 받는 동안은 비운다(keepPrevious 없음)
   const { data, loading, error } = useApi(corpCode ? (signal) => corpPage(corpCode, asOf, signal) : null, `${corpCode}|${asOf}`);
+  // 재무 표가 실패해도 페이지의 나머지는 보인다 — 오류는 재무 판 안에만
+  const fin = useApi(corpCode ? (signal) => financials(corpCode, signal) : null, corpCode);
 
   function go(next: string) {
     navigate(`/corps/${next}${asOf !== today() ? `?as_of=${asOf}` : ""}`);
@@ -75,12 +78,12 @@ export default function CorpPageView() {
       {error && <p role="alert" className="alert">{error}</p>}
       {loading && !data && <p className="muted" aria-live="polite">불러오고 있습니다.</p>}
 
-      {data && <Body data={data} />}
+      {data && <Body data={data} fin={fin.data} finError={fin.error} />}
     </main>
   );
 }
 
-function Body({ data }: { data: CorpPage }) {
+function Body({ data, fin, finError }: { data: CorpPage; fin: Financials | null; finError: string | null }) {
   const { corp } = data;
   const noOwnTable = data.executives.length === 0 && data.concurrent_positions.length > 0;
   // 지분 추이: 분기마다 한 줄이면 5년에 20줄. 기본은 12월 말(사업보고서) 행만, 단추로 분기까지
@@ -88,7 +91,8 @@ function Body({ data }: { data: CorpPage }) {
   const yearEnd = data.stake_history.filter((h) => h.stlm_dt.endsWith("-12-31"));
   const stakes = quarters || yearEnd.length === 0 ? data.stake_history : yearEnd;
   // 머리 판 바로가기의 건수. 지분 추이만 접힌 행 수(화면이 고른 것)이고 나머지는 응답 그대로
-  const counts: Record<SectionId, number> = { stakes: stakes.length, shareholders: data.shareholders.length, executives: data.executives.length,
+  const finRows = fin ? fin.fs_divs.CFS.length + fin.fs_divs.OFS.length : 0;
+  const counts: Record<SectionId, number> = { financials: finRows, stakes: stakes.length, shareholders: data.shareholders.length, executives: data.executives.length,
                                               concurrent_positions: data.concurrent_positions.length, investments: data.investments.length };
 
   return (
@@ -119,12 +123,69 @@ function Body({ data }: { data: CorpPage }) {
         {noOwnTable && <p className={s.headNote}>임원·최대주주 표를 내지 않는 회사입니다. 지주 겸직 표의 자리만 있습니다.</p>}
       </header>
 
+      <FinancialsTable fin={fin} error={finError} />
       <StakesTable data={data} stakes={stakes} yearEnd={yearEnd.length} quarters={quarters} onQuarters={() => setQuarters((q) => !q)} />
       <ShareholdersTable rows={data.shareholders} />
       <ExecutivesTable rows={data.executives} noOwnTable={noOwnTable} />
       <ConcurrentTable rows={data.concurrent_positions} />
       <InvestmentsTable rows={data.investments} />
     </div>
+  );
+}
+
+// ----- 재무 표 (0015). 연도가 열이 아니라 행: 회사마다 연도 수가 다르고(2023~), 좁은 화면에서 가로로 넘치지 않게 -----
+
+const ratio = (v: number | null) => (v === null || v === undefined ? "—" : `${(v * 100).toFixed(2)}%`);
+const growth = (v: number | null) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`);
+
+function FinancialsTable({ fin, error }: { fin: Financials | null; error: string | null }) {
+  const [picked, setPicked] = useState<FsDiv | null>(null);
+  if (error) {
+    return <section id="financials" className="panel"><div className="panelHead"><h3>재무</h3></div><p role="alert" className="alert">{error}</p></section>;
+  }
+  if (!fin) {
+    return <section id="financials" className="panel"><div className="panelHead"><h3>재무</h3></div><p className="panelEmpty">불러오고 있습니다.</p></section>;
+  }
+  const div: FsDiv | null = picked && fin.fs_divs[picked].length > 0 ? picked : fin.default_fs_div;
+  const rows = div ? [...fin.fs_divs[div]].reverse() : [];   // 최근 연도가 위
+  const divs = (["CFS", "OFS"] as FsDiv[]).filter((d) => fin.fs_divs[d].length > 0);
+  const owners = rows.some((r) => r.roe_basis === "owners");
+  const fromFrmtrm = rows.some((r) => r.prev_source === "frmtrm");
+  return (
+    <Section id="financials" title="재무" rows={rows} empty={fin.note ?? "재무 숫자가 없습니다."}
+             note={`사업보고서 재무제표(OpenDART). ${fin.disclaimer}`}
+             tools={divs.length > 1 && divs.map((d) => (
+               <button key={d} type="button" className={`btnQuiet ${d === div ? "btnQuietOn" : ""}`} onClick={() => setPicked(d)} aria-pressed={d === div}>
+                 {fin.fs_div_labels[d]}
+               </button>
+             ))}
+             head={<tr><th>사업연도</th><th className="num">자산총계</th><th className="num">자본총계</th><th className="num">당기순이익</th>
+                       <th className="num" title={fin.rules.roe}>ROE</th><th className="num" title={fin.rules.roa}>ROA</th>
+                       <th className="num" title={fin.rules.equity_ratio}>자기자본비율</th><th className="num" title={fin.rules.net_income_growth}>순이익 증가</th>
+                       <th className="num" title={fin.rules.asset_growth}>자산 증가</th><th>근거</th></tr>}
+             row={(r) => (
+               <tr key={`${r.fs_div}${r.bsns_year}`}>
+                 <td className="strong nowrap">{r.bsns_year}{divs.length === 1 && <span className="dim"> {fin.fs_div_labels[r.fs_div]}</span>}</td>
+                 <td className="num">{won(r.assets)}</td>
+                 <td className="num">{won(r.equity)}</td>
+                 <td className="num">{won(r.net_income)}</td>
+                 <td className="num">{ratio(r.roe)}</td>
+                 <td className="num">{ratio(r.roa)}</td>
+                 <td className="num">{ratio(r.equity_ratio)}</td>
+                 <td className="num">{growth(r.net_income_growth)}</td>
+                 <td className="num">{growth(r.asset_growth)}</td>
+                 <td className="nowrap">
+                   <a href={r.url} target="_blank" rel="noreferrer">{r.rcept_no}</a>
+                   {r.prev_url && <> · <a href={r.prev_url} target="_blank" rel="noreferrer" title="전년 값을 가져온 보고서">전년</a></>}
+                 </td>
+               </tr>
+             )}
+             footer={rows.length > 0 && (
+               <p className={s.finNote}>
+                 비율은 공시 숫자로 계산한 값입니다(평균은 당기 말·전기 말).{owners && " 연결 ROE의 분자는 지배주주 순이익입니다."}
+                 {fromFrmtrm && " 전년 보고서가 없는 해는 그 보고서의 전기 숫자로 계산했습니다."} 부채비율·BIS·NPL은 재무제표 API에 없거나 금융사에 맞지 않아 넣지 않았습니다.
+               </p>
+             )} />
   );
 }
 
@@ -275,8 +336,9 @@ function Bar({ v, max, children }: { v: number | null; max: number; children: Re
   );
 }
 
-function Section<T>({ id, title, rows, empty, note, tools, head, row }: {
+function Section<T>({ id, title, rows, empty, note, tools, head, row, footer }: {
   id: string; title: string; rows: T[]; empty: string; note?: string; tools?: React.ReactNode; head: React.ReactNode; row: (r: T, i: number) => React.ReactNode;
+  footer?: React.ReactNode;
 }) {
   // 줄이 많으면(임원 30명, 출자 60곳) 처음 ROWS줄만 보이고 나머지는 단추로 편다 — 페이지가 표 다섯 개라 하나가 길면 나머지가 안 보인다
   const [all, setAll] = useState(false);
@@ -303,6 +365,7 @@ function Section<T>({ id, title, rows, empty, note, tools, head, row }: {
           )}
         </div>
       )}
+      {footer}
     </section>
   );
 }

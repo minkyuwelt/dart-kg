@@ -227,6 +227,7 @@ EVIDENCE_SECTIONS = {
     "major_shareholder": ["최대주주", "주주에 관한"],
     "HOLDS_POSITION": ["임원"],
     "FORMERLY": ["연혁", "회사의 개요"],
+    "financial_account": ["요약재무정보", "재무제표"],   # T9 재무 숫자(DuckDB) — 근거는 그 사업보고서의 재무 절 (0015)
 }
 
 _PARAM_RE = re.compile(r"\$([A-Za-z_]\w*)")

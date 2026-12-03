@@ -5,6 +5,7 @@
 1b) /corps/{code}: 회사 페이지 묶음 — 개요·최신 정기보고서·임원·최대주주·출자·겸직 표 자리·지분 추이, 모든 행에 url, 생년월 없음
 2) /ask: use_llm=false면 검색만, true면 가짜 LLM 답과 인용 표시, 입력 검증(빈 질문 422)
 3) /changes: 변화 리포트 JSON과 요약, since > until 422. /changes/text: 문장 변화(전년 같은 종류 보고서와 절 비교, section 낱말)
+4) /corps/{code}/financials: 연결·별도 행, 지주는 연결이 처음, 비율 소수, 근거 url, 숫자 없으면 note, 모르는 회사 404
 """
 
 import os
@@ -187,6 +188,20 @@ class ApiTest(TempDuckDBTestCase):
         # 절 낱말을 바꾸면 그 절만. '배당' 절은 2025에만 있어 '추가'
         r2 = self.client.get("/changes/text", params={"since": "2026-03-01", "until": "2026-03-31", "section": ["배당"]}).json()
         self.assertEqual([(s["path"], s["status"]) for s in r2["reports"][0]["sections"]], [("III. 재무 > 6. 배당에 관한 사항", "added")])
+
+    def test_financials(self):
+        from tests.test_financial_ratio import fixture, load, variant
+        with connect() as con:
+            load(con, variant(fixture(), corp=KB), "CFS")   # fixture는 KB금융 실제 corp_code. 이 테스트의 KB 번호로 바꿔 넣는다
+        r = self.client.get(f"/corps/{KB}/financials").json()
+        self.assertEqual((r["default_fs_div"], r["note"], len(r["fs_divs"]["CFS"]), r["fs_divs"]["OFS"]), ("CFS", None, 1, []))
+        row = r["fs_divs"]["CFS"][0]
+        self.assertEqual((row["bsns_year"], row["assets"], row["roe_basis"], row["prev_source"], row["prev_url"]),
+                         ("2025", 674_590_676_000_000, "owners", "frmtrm", None))
+        self.assertAlmostEqual(row["roe"], 0.0897, places=4)
+        self.assertTrue(row["url"].endswith("20260814004019"))
+        self.assertIn("투자 판단용이 아닙니다", r["disclaimer"])
+        self.assertEqual(self.client.get("/corps/00000000/financials").status_code, 404)
 
 
 if __name__ == "__main__":
