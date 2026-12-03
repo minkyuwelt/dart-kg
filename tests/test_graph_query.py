@@ -211,6 +211,21 @@ class GraphQueryTest(TempDuckDBTestCase):
         self.assertEqual([h.text for h in hits[:3]], ["R2026-0", "R2021-0", "R2023-0"])
         self.assertIn("collect(ch)[..$per_doc]", T.TEMPLATES["evidence_chunks"].cypher)
 
+    def test_every_loaded_source_table_has_evidence_sections(self):
+        # 2026-11-27: 0014가 임원 관계에 source_table('executive'·'concurrent_position')을 붙였는데 이 표에 키가 없어
+        # 섹션을 거르지 않았다 → 근거 조각이 보고서 표지("사 업 보 고 서")가 되어 g11·g12 섹션 hit 1 → 0
+        import re
+        from pathlib import Path
+        src = Path("src/graph/load_relations.py").read_text(encoding="utf-8")
+        tables = set(re.findall(r'"source_table": "(\w+)"', src))
+        self.assertTrue({"investment", "major_shareholder", "executive", "concurrent_position"} <= tables, tables)
+        for t in tables:
+            self.assertTrue(T.EVIDENCE_SECTIONS.get(t), f"{t}: EVIDENCE_SECTIONS에 근거 섹션이 없음")
+        driver = TemplateDriver({"evidence_chunks": lambda p: []})
+        Q.evidence(driver, [{"source_rcept_no": "R1", "source_table": "executive"},
+                            {"source_rcept_no": "R2", "source_table": "concurrent_position"}])
+        self.assertEqual(driver.calls[0][1]["sections"], ["임원", "계열회사"])
+
     def test_interleave_keeps_first_seen_report_order_and_handles_uneven_counts(self):
         recs = [{"rcept_no": r, "n": i} for i, r in enumerate(["A", "A", "A", "B", "C", "C"])]
         got = [(r["rcept_no"], r["n"]) for r in Q.interleave_by_report(recs)]
