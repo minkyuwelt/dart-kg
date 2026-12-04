@@ -1,0 +1,36 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+#canvas{width:1400px}
+.tl{display:grid;grid-template-columns:repeat(8,1fr);gap:10px;margin-top:8px;position:relative}
+.step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 12px 10px;font-size:13.5px;line-height:1.45;min-height:150px;position:relative}
+.step .t{font-weight:700;font-size:17px;color:var(--pipe);letter-spacing:.01em}
+.step b{display:block;font-size:14px;margin:4px 0 4px}
+.step .muted{color:var(--ink-2);font-size:12.5px}
+.step.w{border-color:#a9cbc6;box-shadow:inset 0 3px 0 var(--duck)}
+.step.n{border-color:#c8b6d9;box-shadow:inset 0 3px 0 var(--neo)}
+.step.a{border-color:#dcc9a3;box-shadow:inset 0 3px 0 var(--pipe)}
+.bar{height:3px;background:var(--line);margin:18px 6px 0;position:relative;border-radius:2px}
+.bar:after{content:"";position:absolute;right:-6px;top:-5px;border:7px solid transparent;border-left-color:var(--line);border-right:0}
+.notes{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-top:22px}
+.notes .card{font-size:13.5px}
+</style></head><body><div id="canvas">
+<h1>매일 적재 — Dagster 스케줄 8개</h1>
+<p class="sub">노트북에서 <code>dagster dev</code>가 떠 있는 시각에 차례로 돈다. 각 단계는 앞 단계가 <b>새로 만든 것만</b> 처리한다(이미 처리한 접수번호는 건너뛰고, 정정본은 다시). 위 색 띠: 어디에 쓰는가.</p>
+<div class="tl">
+ <div class="step a"><div class="t">10:00</div><b>대상 목록 확인</b><span class="muted">지주 4곳 사업보고서의 타법인 출자현황에서 자회사 59곳을 뽑는다. 코드에 목록을 적지 않는다</span></div>
+ <div class="step a"><div class="t">10:05</div><b>이번 달 공시 목록</b><span class="muted">회사 × 월 파티션. 빠진 날만 채운다</span></div>
+ <div class="step a"><div class="t">10:45</div><b>정기보고서 주요정보</b><span class="muted">새 접수번호가 있을 때만. 최대주주·임원·출자·변동 4종</span></div>
+ <div class="step a"><div class="t">10:50</div><b>재무제표</b><span class="muted">새 사업보고서의 연결·별도 재무상태표·손익계산서</span></div>
+ <div class="step a"><div class="t">11:00</div><b>원문 ZIP</b><span class="muted">그 보고서의 XML 원문 파일을 받아 data/documents/에</span></div>
+ <div class="step w"><div class="t">11:30</div><b>관계 테이블 재생성</b><span class="muted">이름→corp_code, 사람 식별, 사실 시간·기록 시간. 원본 JSON에서 전부 다시 만든다</span></div>
+ <div class="step n"><div class="t">11:45</div><b>관계 그래프 → Neo4j</b><span class="muted">Corp·Person 노드와 OWNS·HOLDS_POSITION 관계를 지우고 통째로 다시 넣는다</span></div>
+ <div class="step n"><div class="t">12:00</div><b>원문 색인</b><span class="muted">파싱 → 청킹 → 임베딩(바뀐 조각만) → Neo4j Chunk 노드·벡터·전문검색</span></div>
+</div>
+<div class="bar"></div>
+<div class="notes">
+ <div class="card"><b>품질 검사가 자산마다 붙어 있다</b>대상 목록 완전성, corp_code 무결성, 접수번호 형식, valid_from 범위, 구간 방향, "현재 상태는 하나". Dagster asset check로 실행마다 기록</div>
+ <div class="card"><b>꺼져 있던 날</b>다음에 켜진 날 놓친 평가 중 가장 최근 하나를 따라잡는다. 그때는 8개가 한꺼번에 평가되어 주요정보·원문은 하루 늦게 들어온다</div>
+ <div class="card"><b>아침 루틴</b><span class="code">docker compose down && docker compose up -d</span><span class="code">dagster dev -m src.pipeline.definitions</span><span class="code">python -m src.pipeline.status</span>스케줄 마지막 실행과 DuckDB ↔ Neo4j 수를 한 장으로</div>
+</div>
+<div class="legend"><span><i style="background:#fff;border-color:#dcc9a3;box-shadow:inset 0 3px 0 var(--pipe)"></i>DART API를 부르고 원본을 DuckDB에 쌓음</span><span><i style="background:#fff;border-color:#a9cbc6;box-shadow:inset 0 3px 0 var(--duck)"></i>DuckDB 안에서 파생</span><span><i style="background:#fff;border-color:#c8b6d9;box-shadow:inset 0 3px 0 var(--neo)"></i>DuckDB → Neo4j</span></div>
+</div></body></html>

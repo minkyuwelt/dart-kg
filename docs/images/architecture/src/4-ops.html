@@ -1,0 +1,71 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+#canvas{width:1400px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:8px}
+.box{border:1.5px solid var(--line);border-radius:14px;padding:16px;background:#fff}
+.box > .lt{font-size:14px;font-weight:700;margin:0 0 12px}
+.lap{background:var(--paper);border:1.5px dashed #b9b6ad;border-radius:12px;padding:12px;position:relative}
+.lap .lt{font-size:13px;color:var(--ink-2);font-weight:700;margin-bottom:10px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:56px}
+.ext{display:grid;grid-template-columns:1fr 1fr 1fr;gap:70px;margin-top:40px;margin-bottom:44px}
+.dev{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:0 40px;align-items:center;margin-top:8px}
+.who{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13.5px;line-height:1.5}
+.who b{display:block;font-size:14.5px;margin-bottom:4px}
+.gh{background:var(--ink);color:#fff;border-radius:10px;padding:14px;font-size:13.5px;line-height:1.5}
+.gh b{display:block;font-size:15px;margin-bottom:4px}
+.gh .muted{color:#cfd3dc}
+.rules{margin-top:14px;font-size:13px;color:var(--ink-2);line-height:1.6}
+.rules li{margin:0 0 2px}
+</style></head><body><div id="canvas">
+<h1>운영 환경 · 배포 · 개발 흐름</h1>
+<p class="sub">서버는 학원 노트북 한 대. Docker는 Neo4j에만 쓴다. 운영자 키(DART·OpenAI)는 노트북의 .env에만 있고, 웹 Claude Code 환경에는 없다.</p>
+<div class="two">
+ <div class="box"><div class="lt">운영 환경과 배포</div>
+  <div class="lap"><div class="lt">노트북 — Windows + WSL2, RTX 4070 8GB, 프로젝트 폴더는 WSL 안</div>
+   <div class="grid3">
+    <div class="card" id="dg"><b>dagster dev</b><span class="muted">.venv, 매일 적재</span></div>
+    <div class="card" id="db" style="border-color:#a9cbc6"><b>DuckDB 파일</b><span class="muted">data/dartkg.duckdb<br>쓰는 프로세스 하나</span></div>
+    <div class="card" id="nj" style="border-color:#c8b6d9"><b>Docker: Neo4j</b><span class="muted">포트 17474·17687 (.env로 바꿈)<br>data/neo4j/ 볼륨</span></div>
+   </div>
+   <div class="grid3" style="margin-top:34px">
+    <div></div>
+    <div class="card" id="uv"><b>uvicorn FastAPI :8000</b><span class="muted">DuckDB 읽기 + Neo4j 질의</span></div>
+    <div></div>
+   </div>
+  </div>
+  <div class="ext">
+   <div class="card" id="us"><b>브라우저</b><span class="muted">질문 · 변화 리포트 · 회사 · 이력</span></div>
+   <div class="card" id="vc"><b>Vercel</b><span class="muted">화면 정적 파일 web/dist</span></div>
+   <div class="card" id="cf"><b>Cloudflare 터널</b><span class="muted">노트북 8000을 밖으로</span></div>
+  </div>
+  <div class="foot">노트북이 꺼지면 서비스도 꺼진다 — 1인 프로젝트라 받아들인 제약. 여러 대로 늘리려면 DuckDB 읽기용 사본을 떼어 배포하고, 사용자 쓰기(질문 이력)만 서버 DB로 뺀다.</div>
+ </div>
+ <div class="box"><div class="lt">개발 흐름 — GitHub가 유일한 중계점</div>
+  <div class="dev">
+   <div class="who" id="w"><b>웹 Claude Code</b>코드·문서 작성, 브랜치와 PR. DART·OpenAI를 부르지 못한다(.env 없음) → 만든 코드는 "미검증"</div>
+   <div class="gh" id="g"><b>GitHub</b>PR마다 CI: 오프라인 테스트(DART 호출 없음) · dagster definitions validate · web lint·build<br><span class="muted">체크가 실패한 PR은 병합하지 않는다</span></div>
+   <div class="who" id="v"><b>VS Code Claude Code (노트북)</b>실제 실행·검증·에러 수정. 실제 API 호출과 Docker는 여기서만</div>
+  </div>
+  <ul class="rules">
+   <li>한 브랜치는 한 번에 한쪽만 만진다. 이어받는 쪽은 먼저 git fetch / git pull</li>
+   <li>PR은 한 번에 하나. 그날 devlog는 마지막 PR에만(여러 PR이 같은 파일 끝에 붙이면 충돌)</li>
+   <li>원본 ZIP·DuckDB·Neo4j 데이터는 커밋하지 않는다. 코드로 다시 만들 수 있어야 한다</li>
+   <li>기술을 바꾸면 docs/decisions/에 요구사항과 대안 비교를 먼저 적는다</li>
+  </ul>
+ </div>
+</div>
+<script src="wires.js"></script><script>
+wires(document.getElementById('canvas'),[
+ {from:'dg',to:'db',fs:'r',ts:'l'},
+ {from:'db',to:'nj',fs:'r',ts:'l',label:'load_*',ly:null},
+ {from:'db',to:'uv',fs:'b',ts:'t'},
+ {from:'nj',to:'uv',fs:'b',ts:'r',via:'v'},
+ {from:'cf',to:'uv',fs:'t',ts:'b',via:'v',label:'8000으로 전달'},
+ {from:'us',to:'vc',fs:'r',ts:'l',label:'화면 받기'},
+ {from:'us',to:'cf',fs:'b',ts:'b',via:'down',my:0,label:'API 호출 (/ask …)'},
+ {from:'w',to:'g',fs:'r',ts:'l',fo:-12,to2:-12,label:'push'},
+ {from:'g',to:'v',fs:'r',ts:'l',fo:-12,to2:-12,label:'pull'},
+ {from:'v',to:'g',fs:'l',ts:'r',fo:14,to2:14,label:'push',ly:null},
+ {from:'g',to:'w',fs:'l',ts:'r',fo:14,to2:14,label:'pull',ly:null},
+]);
+</script></div></body></html>
