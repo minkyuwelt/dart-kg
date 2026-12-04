@@ -1,0 +1,68 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+#canvas{width:1560px}
+.two{display:grid;grid-template-columns:1.05fr 1fr;gap:32px;margin-top:8px}
+.box{border:1.5px solid var(--line);border-radius:14px;padding:18px;background:#fff}
+.box > .lt{font-size:17px;font-weight:700;margin:0 0 14px}
+.lap{background:var(--paper);border:1.5px dashed #b9b6ad;border-radius:12px;padding:14px;position:relative}
+.lap .lt{font-size:15px;color:var(--ink-2);font-weight:700;margin-bottom:12px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:56px}
+.ext{display:grid;grid-template-columns:1fr 1fr 1fr;gap:70px;margin-top:44px;margin-bottom:48px}
+.dev{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:0 44px;align-items:center;margin-top:8px}
+.who{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;font-size:15px;line-height:1.5}
+.who b{display:block;font-size:17px;margin-bottom:4px}
+.gh{background:var(--ink);color:#fff;border-radius:10px;padding:16px;font-size:15px;line-height:1.5}
+.gh b{display:block;font-size:18px;margin-bottom:4px}
+.gh .muted{color:#cfd3dc}
+.rules{margin-top:18px;font-size:15px;color:var(--ink-2);line-height:1.7;padding-left:20px}
+</style></head><body><div id="canvas">
+<h1>어디서 돌고, 어떻게 만드나</h1>
+<p class="sub">서버는 노트북 한 대. 비밀 키는 노트북에만 있다.</p>
+<div class="two">
+ <div class="box"><div class="lt">운영과 배포</div>
+  <div class="lap"><div class="lt">노트북 (GPU 있음)</div>
+   <div class="grid3">
+    <div class="card" id="dg"><b>적재 스케줄러</b><span class="muted">매일 오전<br><span class="tech">Dagster</span></span></div>
+    <div class="card" id="db" style="border-color:#a9cbc6"><b>원본 창고</b><span class="muted">파일 하나<br><span class="tech">DuckDB</span></span></div>
+    <div class="card" id="nj" style="border-color:#c8b6d9"><b>검색용 사본</b><span class="muted"><span class="tech">Neo4j · Docker</span></span></div>
+   </div>
+   <div class="grid3" style="margin-top:40px"><div></div>
+    <div class="card" id="uv"><b>API 서버</b><span class="muted">질문을 받아 답을 돌려줌<br><span class="tech">FastAPI · uvicorn</span></span></div><div></div>
+   </div>
+  </div>
+  <div class="ext">
+   <div class="card" id="us"><b>브라우저</b></div>
+   <div class="card" id="vc"><b>화면 호스팅</b><span class="muted"><span class="tech">Vercel</span> <span class="tech">React + Vite</span></span></div>
+   <div class="card" id="cf"><b>터널</b><span class="muted">노트북을 인터넷에 연결<br><span class="tech">Cloudflare Tunnel</span></span></div>
+  </div>
+  <div class="foot">노트북이 꺼지면 서비스도 꺼진다. 1인 프로젝트라 받아들인 제약.</div>
+ </div>
+ <div class="box"><div class="lt">개발 흐름 — GitHub가 유일한 중계점</div>
+  <div class="dev">
+   <div class="who" id="w"><b>웹에서 Claude</b>코드·문서를 쓰고 PR을 연다.<br>실제 데이터는 못 본다</div>
+   <div class="gh" id="g"><b>GitHub</b>PR마다 자동 테스트 <span class="tech">Actions</span>.<br><span class="muted">실패하면 합치지 않는다</span></div>
+   <div class="who" id="v"><b>노트북에서 Claude</b>실제로 돌려 보고 고친다.<br>API 호출과 데이터는 여기서만</div>
+  </div>
+  <ul class="rules">
+   <li>한 브랜치는 한 번에 한쪽만 만진다</li>
+   <li>PR은 한 번에 하나</li>
+   <li>데이터는 올리지 않는다. 코드로 다시 만들 수 있어야 한다</li>
+   <li>기술을 바꿀 때는 이유와 대안 비교를 먼저 적는다</li>
+  </ul>
+ </div>
+</div>
+<script src="wires.js"></script><script>
+wires(document.getElementById('canvas'),[
+ {from:'dg',to:'db',fs:'r',ts:'l'},
+ {from:'db',to:'nj',fs:'r',ts:'l',label:'복사'},
+ {from:'db',to:'uv',fs:'b',ts:'t'},
+ {from:'nj',to:'uv',fs:'b',ts:'r',via:'v'},
+ {from:'cf',to:'uv',fs:'t',ts:'b',via:'v'},
+ {from:'us',to:'vc',fs:'r',ts:'l',label:'화면'},
+ {from:'us',to:'cf',fs:'b',ts:'b',via:'down',my:0,label:'질문'},
+ {from:'w',to:'g',fs:'r',ts:'l',fo:-12,to2:-12,label:'push'},
+ {from:'g',to:'v',fs:'r',ts:'l',fo:-12,to2:-12,label:'pull'},
+ {from:'v',to:'g',fs:'l',ts:'r',fo:14,to2:14,label:'push'},
+ {from:'g',to:'w',fs:'l',ts:'r',fo:14,to2:14,label:'pull'},
+]);
+</script></div></body></html>

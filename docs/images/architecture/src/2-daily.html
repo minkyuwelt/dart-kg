@@ -1,0 +1,34 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+#canvas{width:1560px}
+.tl{display:grid;grid-template-columns:repeat(8,1fr);gap:12px;margin-top:8px}
+.step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 14px 12px;font-size:15px;line-height:1.45;min-height:150px}
+.step .t{font-weight:700;font-size:20px;color:var(--pipe)}
+.step b{display:block;font-size:17px;margin:6px 0 6px}
+.step .muted{color:var(--ink-2);font-size:14.5px}
+.step.w{border-color:#a9cbc6;box-shadow:inset 0 4px 0 var(--duck)}
+.step.n{border-color:#c8b6d9;box-shadow:inset 0 4px 0 var(--neo)}
+.step.a{border-color:#dcc9a3;box-shadow:inset 0 4px 0 var(--pipe)}
+.bar{height:3px;background:var(--line);margin:20px 6px 0;position:relative;border-radius:2px}
+.bar:after{content:"";position:absolute;right:-6px;top:-5px;border:7px solid transparent;border-left-color:var(--line);border-right:0}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:24px}
+</style></head><body><div id="canvas">
+<h1>매일 자동 적재</h1>
+<p class="sub"><span class="tech">Dagster</span> 스케줄 여덟 개가 노트북이 켜져 있는 오전에 차례로 돈다. 각 단계는 <b>앞 단계가 새로 만든 것만</b> 처리한다.</p>
+<div class="tl">
+ <div class="step a"><div class="t">10:00</div><b>대상 회사 확인</b><span class="muted">지주 4곳의 출자 현황에서 자회사 59곳</span></div>
+ <div class="step a"><div class="t">10:05</div><b>이번 달 공시 목록</b><span class="muted">빠진 날만 채움</span></div>
+ <div class="step a"><div class="t">10:45</div><b>보고서 주요 정보</b><span class="muted">최대주주 · 임원 · 출자 · 변동</span></div>
+ <div class="step a"><div class="t">10:50</div><b>재무제표</b><span class="muted">연결 · 별도</span></div>
+ <div class="step a"><div class="t">11:00</div><b>보고서 원문</b><span class="muted">새 보고서만 · ZIP 속 XML</span></div>
+ <div class="step w"><div class="t">11:30</div><b>관계 표 다시 만들기</b><span class="muted">원본에서 전부 다시<br><span class="tech">DuckDB</span></span></div>
+ <div class="step n"><div class="t">11:45</div><b>관계 그래프 갱신</b><span class="muted">지우고 통째로 다시<br><span class="tech">Neo4j</span></span></div>
+ <div class="step n"><div class="t">12:00</div><b>원문 색인</b><span class="muted">쪼개기 → 벡터화 → 색인<br>바뀐 조각만<br><span class="tech">lxml</span> <span class="tech">KURE-v3</span> <span class="tech">Neo4j</span></span></div>
+</div>
+<div class="bar"></div>
+<div class="notes">
+ <div class="card"><b>품질 검사가 단계마다 붙어 있다</b><span class="muted">대상 회사가 빠지지 않았나, 회사 번호가 맞나, 기간이 거꾸로 되지 않았나</span></div>
+ <div class="card"><b>꺼져 있던 날은</b><span class="muted">다음에 켜진 날 놓친 것을 따라잡는다</span></div>
+</div>
+<div class="legend"><span><i style="background:#fff;border-color:#dcc9a3;box-shadow:inset 0 4px 0 var(--pipe)"></i>API에서 받아 원본 창고에</span><span><i style="background:#fff;border-color:#a9cbc6;box-shadow:inset 0 4px 0 var(--duck)"></i>원본 창고 안에서 정리</span><span><i style="background:#fff;border-color:#c8b6d9;box-shadow:inset 0 4px 0 var(--neo)"></i>검색용 사본으로 복사</span></div>
+</div></body></html>

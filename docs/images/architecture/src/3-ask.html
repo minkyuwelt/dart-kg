@@ -1,0 +1,49 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+#canvas{width:1560px}
+.flow{display:grid;grid-template-columns:250px 240px 340px 250px 250px;gap:0 42px;align-items:start;margin-top:10px}
+.col{display:flex;flex-direction:column;gap:14px}
+.q{background:#fff;border:1.5px solid var(--line);border-radius:14px;padding:16px;font-size:15px;line-height:1.5}
+.q b{display:block;font-size:18px;margin-bottom:8px}
+.q .ex{color:var(--ink-2);font-size:14.5px;border-left:3px solid var(--line);padding-left:10px;margin-top:8px;line-height:1.55}
+.branch{border-radius:10px;padding:14px 16px;font-size:15px;line-height:1.5;border:1px solid}
+.branch b{display:block;font-size:17px;margin-bottom:4px}
+.g,.s{background:var(--neo-bg);border-color:#c8b6d9}
+.f{background:var(--duck-bg);border-color:#a9cbc6}
+.rule{background:#fff;border:1px dashed var(--line);border-radius:10px;padding:12px 14px;font-size:14.5px;color:var(--ink-2);line-height:1.5}
+.rule b{color:var(--ink);display:block;margin-bottom:2px;font-size:15px}
+.branch b,.q b{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+</style></head><body><div id="canvas">
+<h1>질문 하나가 처리되는 길</h1>
+<p class="sub">LLM이 데이터베이스를 직접 뒤지지 않는다. 프로그램이 재료를 찾아 주고, LLM은 그 재료로만 답을 쓴다.</p>
+<div class="flow">
+ <div class="col">
+  <div class="q" id="q"><b>① 질문</b><div class="ex">"2023년 3월 말 신한은행의 최대주주는?"<br>"KB금융 임원 중 자회사 겸직은?"<br>"동양생명은 신용위험을 어떻게 관리하나?"</div></div>
+  <div class="rule"><b>기준일</b>날짜가 없으면 오늘. 그 시점에 유효했던 관계만 본다</div>
+ </div>
+ <div class="col">
+  <div class="card" id="r" style="border-color:#afbfdc;background:var(--ask-bg)"><b>② 분류<span class="tech">규칙 + LLM</span></b><span class="muted">낱말 규칙으로 질문 종류를 가른다. 애매하면 LLM에게 번호만 고르게</span></div>
+  <div class="rule"><b>이름 → 번호</b>질문 속 회사·사람 이름을 고유번호로 바꾼다. 틀을 벗어난 질문은 "답할 수 없다"고 한다</div>
+ </div>
+ <div class="col">
+  <div class="branch g" id="b1"><b>③a 관계 질문 → 그래프 탐색<span class="tech">Neo4j · Cypher 틀</span></b>최대주주 따라 위로 · 출자 따라 아래로 · 겸직 · 임원 이력 · 옛 이름 · 그 시점 사실<br><span class="muted">결과: 관계표 + 근거 공시</span></div>
+  <div class="branch f" id="b2"><b>③b 재무 질문 → 재무 표<span class="tech">DuckDB</span></b>공시 숫자는 그대로, 비율은 "계산값"이라고 표시</div>
+  <div class="branch s" id="b3"><b>③c 글 질문 → 조각 검색<span class="tech">KURE-v3 · Lucene · RRF</span></b>뜻으로 찾은 것과 낱말로 찾은 것을 합쳐 상위 5개<br><span class="muted">결과: 조각 5개 + 같은 절의 앞뒤 조각</span></div>
+ </div>
+ <div class="col">
+  <div class="card" id="l" style="border-color:#afbfdc;background:var(--ask-bg)"><b>④ 답 쓰기 (LLM)<span class="tech">OpenAI API</span></b><span class="muted">관계표와 조각만 주고, 정해진 형식(답 + 인용 번호)으로만 받는다</span></div>
+  <div class="rule"><b>"없음"과 "못 찾음"은 다르다</b>그 시점 임원이 전부 들어 있으니 겸직이 0건이면 "없음"이라고 답한다</div>
+ </div>
+ <div class="col">
+  <div class="q" id="o"><b>⑤ 답</b><div class="ex">"신한금융지주회사 100% [1]"<br>[1] 신한은행 2022년 사업보고서 › 최대주주 현황 (공시 링크)</div></div>
+  <div class="rule"><b>찾은 과정도 함께</b>어떤 틀을 썼고 무엇을 찾았는지 보여 줘, 틀리면 어디서 틀렸는지 바로 안다</div>
+ </div>
+</div>
+<script src="wires.js"></script><script>
+wires(document.getElementById('canvas'),[
+ {from:'q',to:'r',fs:'r',ts:'l',via:'h'},
+ {from:'r',to:'b1',fs:'r',ts:'l',via:'h'},{from:'r',to:'b2',fs:'r',ts:'l',via:'h'},{from:'r',to:'b3',fs:'r',ts:'l',via:'h'},
+ {from:'b1',to:'l',fs:'r',ts:'l',via:'h'},{from:'b2',to:'l',fs:'r',ts:'l',via:'h'},{from:'b3',to:'l',fs:'r',ts:'l',via:'h'},
+ {from:'l',to:'o',fs:'r',ts:'l',via:'h'},
+]);
+</script></div></body></html>

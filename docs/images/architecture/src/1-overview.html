@@ -1,0 +1,53 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+#canvas{width:1560px}
+.grid{display:grid;grid-template-columns:130px 230px 300px 300px 360px;gap:0 44px;align-items:start}
+.col{display:flex;flex-direction:column;gap:14px}
+#dart{background:#fff;border:1.5px solid var(--line);border-radius:14px;padding:16px 10px;text-align:center;font-weight:700;font-size:17px;line-height:1.4;align-self:center}
+#dart small{display:block;font-weight:400;color:var(--ink-2);font-size:14px;margin-top:6px}
+</style></head><body><div id="canvas">
+<h1>전체 구성</h1>
+<p class="sub">공시를 매일 받아 <b>원본 창고</b>에 쌓고, 거기서 <b>검색용 사본</b>을 만들고, 질문에 <b>근거 공시가 붙은 답</b>을 돌려준다.</p>
+<div class="techbar"><span class="k">쓰는 기술</span><span class="tech">Python</span><span class="tech">Dagster</span><span class="tech">DuckDB</span><span class="tech">lxml</span><span class="tech">KURE-v3</span><span class="tech">Neo4j</span><span class="tech">OpenAI API</span><span class="tech">FastAPI</span><span class="tech">React + Vite</span><span class="tech">Docker</span></div>
+<div class="grid">
+  <div class="col"><div id="dart">DART<br>공시 API<small>하루 2만 건 한도</small></div></div>
+  <div class="col"><div class="lane pipe" id="pipe"><div class="lt">적재 <small>매일 자동 · <span class="tech">Dagster</span></small></div><div class="stack">
+    <div class="card" id="c1"><b>수집<span class="tech">Python · requests</span></b><span class="muted">공시 목록·보고서·원문을 원본 그대로</span></div>
+    <div class="card" id="c2"><b>정리<span class="tech">Python</span></b><span class="muted">회사·사람 식별, "언제부터 언제까지" 기록</span></div>
+    <div class="card" id="c3"><b>쪼개기 · 벡터화<span class="tech">lxml · KURE-v3</span></b><span class="muted">원문을 절 단위 조각으로, 조각을 숫자 벡터로</span></div>
+  </div></div></div>
+  <div class="col"><div class="lane duck" id="duck"><div class="lt">원본 창고 <small>파일 하나 · <span class="tech">DuckDB</span></small></div><div class="stack">
+    <div class="card" id="d1"><b>원본 응답</b><span class="muted">규칙을 바꿔도 API를 다시 부르지 않는다</span></div>
+    <div class="card" id="d2"><b>관계 표</b><span class="muted">최대주주 · 임원 · 출자 · 재무<br>모든 행에 기간과 근거 공시 번호</span></div>
+    <div class="card" id="d3"><b>원문 조각과 벡터</b></div>
+  </div></div></div>
+  <div class="col"><div class="lane neo" id="neo"><div class="lt">검색용 사본 <small><span class="tech">Neo4j · Docker</span></small></div><div class="stack">
+    <div class="card" id="n1"><b>관계 그래프<span class="tech">Cypher</span></b><span class="muted">회사 — 사람 — 공시를 잇는 그물.<br>지분, 임원 자리, 옛 이름</span></div>
+    <div class="card" id="n2"><b>조각 색인<span class="tech">벡터 인덱스 · Lucene</span></b><span class="muted">뜻으로 찾기(벡터) + 낱말로 찾기(전문검색)</span></div>
+  </div></div>
+  <div class="lane out" id="eval" style="margin-top:14px"><div class="lt">평가</div><div class="card"><b>질문 58개</b><span class="muted">정답은 사람이 공시에서 확인한 것만</span></div></div></div>
+  <div class="col"><div class="lane ask" id="ask"><div class="lt">질의</div><div class="stack">
+    <div class="card" id="a1"><b>질문 분류<span class="tech">규칙 + LLM</span></b><span class="muted">관계 질문인지, 글 질문인지</span></div>
+    <div class="row">
+      <div class="card" id="a2" style="flex:1"><b>그래프 탐색<span class="tech">Cypher 틀</span></b><span class="muted">정해진 질의 틀 9개</span></div>
+      <div class="card" id="a3" style="flex:1"><b>조각 검색<span class="tech">KURE-v3 · RRF</span></b><span class="muted">뜻 + 낱말, 상위 5개</span></div>
+    </div>
+    <div class="card" id="a4"><b>답 생성 (LLM)<span class="tech">OpenAI API</span></b><span class="muted">받은 재료로만 쓰고, 문장마다 근거 공시 번호</span></div>
+  </div></div>
+  <div class="lane out" id="out" style="margin-top:14px"><div class="lt">화면</div><div class="row">
+    <div class="card" id="o1" style="flex:1"><b>API<span class="tech">FastAPI</span></b></div>
+    <div class="card" id="o2" style="flex:1.4"><b>웹 화면<span class="tech">React + Vite</span></b><span class="muted">질문 · 변화 리포트 · 회사 페이지</span></div>
+  </div></div></div>
+</div>
+<div class="legend"><span><i style="background:var(--duck-bg);border-color:#a9cbc6"></i>원본 — 잃으면 다시 받아야 함</span><span><i style="background:var(--neo-bg);border-color:#c8b6d9"></i>사본 — 원본에서 언제든 다시 만듦</span></div>
+<script src="wires.js"></script><script>
+wires(document.getElementById('canvas'),[
+ {from:'dart',to:'c1',fs:'r',ts:'l',via:'h'},
+ {from:'pipe',to:'duck',fs:'r',ts:'l'},
+ {from:'duck',to:'neo',fs:'r',ts:'l',label:'복사'},
+ {from:'neo',to:'ask',fs:'r',ts:'l',label:'검색'},
+ {from:'ask',to:'out',fs:'b',ts:'t',fo:60,to2:60},
+ {from:'o1',to:'o2',fs:'r',ts:'l'},
+ {from:'eval',to:'ask',fs:'t',ts:'b',fo:120,to2:-150,via:'v',dash:true,label:'점수 매김'},
+]);
+</script></div></body></html>

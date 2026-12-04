@@ -20,6 +20,8 @@ DART 공시를 자동으로 모아 **기업·주주·임원 관계를 지식그�
 
 ## 처리 흐름
 
+전체 구성 요소·저장소·질의 경로를 그림으로 한 번에 보려면 [docs/architecture.md](docs/architecture.md)를 먼저 보세요. 아래는 데이터가 흐르는 순서입니다.
+
 ```
  OpenDART API
      │  (1) 수집: src/collectors  — 모든 호출은 dart_client.py 하나를 거침
