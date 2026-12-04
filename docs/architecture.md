@@ -95,10 +95,10 @@
 
 `eval/questions.jsonl`에 질문 58개(서술·정형표·시점·그래프·재무). 정답은 사람이 DART 뷰어에서 확인한 것만 넣습니다.
 
-| 재는 것 | 명령 | 2026-12-03 |
+| 재는 것 | 명령 | 최근 결과 |
 |---|---|---|
-| 검색 hit@5 (공시 / 절) | `python -m eval.run --retrieval-only --retriever graph:hybrid:kure-v3 --filter corp --picker on` | 공시 1.000 · 절 0.774 (53개) |
-| LLM 답 | `python -m eval.run --retriever … --id …` 뒤 채점표 | 맞음 54 / 부분 2 / 틀림 0 (58개) |
+| 검색 hit@5 (공시 / 절) | `python -m eval.run --retrieval-only --retriever graph:hybrid:kure-v3 --filter corp --picker on` | 공시 1.000 · 절 0.792 (53개, 2026-12-04) |
+| LLM 답 | `python -m eval.run --retriever … --id …` 뒤 채점표 | 맞음 53 / 부분 3 / 틀림 0 (58개, 2026-12-04) |
 | 라우팅 | `python -m eval.routing` | 틀림 0 |
 | 결과 둘 비교 | `python -m eval.compare` | 질문별 순위 변화 |
 
