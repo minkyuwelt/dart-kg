@@ -10,6 +10,7 @@ CLI (저장소 루트에서, API 호출 없음):
     python -m src.loaders.chunks build --strategy section --kind 11011          # 파싱된 사업보고서 전부
     python -m src.loaders.chunks stats                                          # 전략별 조각 수·길이 분포·표/글 비율
     python -m src.loaders.chunks show 20260313000815 --strategy section --section "임원" --limit 5
+    python -m src.loaders.chunks note-gap                                       # 본문 주석이 비어 있고 주석이 첨부에만 있는 보고서
 """
 
 from __future__ import annotations
@@ -158,6 +159,61 @@ def print_stats(con: duckdb.DuckDBPyConnection) -> None:
         for b, n in hist:
             print(f"  {b:>5}~{b + 199:<5} {n:>7,} {'#' * max(1, round(40 * n / top))}")
 
+NOTE_GAP_THRESHOLD = 1000  # 본문 주석 글자가 이보다 적으면 "본문에 주석이 없다"로 본다 (케이비캐피탈 2025.12는 0자)
+
+
+def note_gap(con: duckdb.DuckDBPyConnection, threshold: int = NOTE_GAP_THRESHOLD) -> list[dict]:
+    """보고서별로 본문 파일의 주석(is_note) 글자 수와, 첨부 파일 안 "주석" 절(제목이 주석으로 시작하는 절과 그 아래)의 글자 수를 센다.
+
+    조각은 본문만 자르므로(--attachments 기본 꺼짐) 본문 주석이 비어 있으면 그 보고서의 주석 질문은 답할 근거가 없다.
+    첨부의 "주석" 절은 is_note가 아니라(파서는 경로의 "재무제표 주석"만 본다) 제목으로 어림한다 — 진단용이라 이 어림으로 충분하다.
+    돌려주는 값은 본문 주석이 threshold자 미만인 보고서만, 접수번호 순. 각 줄: rcept_no, corp_name, report_nm, main_note_chars,
+    attachments = [{file_name, doc_kind_name, note_chars, note_sections, note_titles(최상위 "주석" 절 제목들)}].
+    """
+    rows = con.execute(
+        """WITH main AS (
+               SELECT rcept_no, sum(CASE WHEN is_note THEN char_count ELSE 0 END) AS note_chars
+               FROM document_section WHERE file_name = rcept_no || '.xml' GROUP BY rcept_no),
+           att AS (
+               SELECT rcept_no, file_name, any_value(doc_kind_name) AS doc_kind_name,
+                      sum(CASE WHEN path LIKE '주석%' OR path LIKE '%> 주석%' THEN char_count ELSE 0 END) AS note_chars,
+                      sum(CASE WHEN path LIKE '주석%' OR path LIKE '%> 주석%' THEN 1 ELSE 0 END) AS note_sections,
+                      list(DISTINCT title) FILTER (WHERE title LIKE '주석%' AND depth <= 1) AS note_titles
+               FROM document_section WHERE file_name <> rcept_no || '.xml' GROUP BY rcept_no, file_name)
+           SELECT m.rcept_no, d.corp_name, d.report_nm, m.note_chars,
+                  a.file_name, a.doc_kind_name, a.note_chars, a.note_sections, a.note_titles
+           FROM main m LEFT JOIN disclosure d USING (rcept_no) LEFT JOIN att a USING (rcept_no)
+           WHERE m.note_chars < ? ORDER BY m.rcept_no, a.file_name""",
+        [threshold],
+    ).fetchall()
+    out: dict[str, dict] = {}
+    for rcept_no, corp_name, report_nm, main_chars, file_name, kind_name, a_chars, a_secs, a_titles in rows:
+        rec = out.setdefault(rcept_no, {"rcept_no": rcept_no, "corp_name": corp_name, "report_nm": report_nm,
+                                        "main_note_chars": int(main_chars or 0), "attachments": []})
+        if file_name:
+            rec["attachments"].append({"file_name": file_name, "doc_kind_name": kind_name, "note_chars": int(a_chars or 0),
+                                       "note_sections": int(a_secs or 0), "note_titles": list(a_titles or [])})
+    return list(out.values())
+
+
+def print_note_gap(con: duckdb.DuckDBPyConnection, threshold: int) -> None:
+    recs = note_gap(con, threshold)
+    total = con.execute("SELECT count(DISTINCT rcept_no) FROM document_section").fetchone()[0]
+    print(f"파싱된 보고서 {total}개 중 본문 주석이 {threshold:,}자 미만인 보고서 {len(recs)}개")
+    if not recs:
+        return
+    with_att = [r for r in recs if any(a["note_chars"] > 0 for a in r["attachments"])]
+    print(f"  그중 첨부에 '주석' 절이 있는 보고서 {len(with_att)}개, 첨부에도 없는 보고서 {len(recs) - len(with_att)}개")
+    print(f"  첨부 '주석' 절 글자 합계 {sum(a['note_chars'] for r in with_att for a in r['attachments']):,}자 (새로 자르면 임베딩이 드는 양)\n")
+    for r in recs:
+        print(f"{r['rcept_no']}  {r['corp_name'] or '?'}  {r['report_nm'] or '?'}  본문 주석 {r['main_note_chars']:,}자")
+        if not r["attachments"]:
+            print("    첨부 없음")
+        for a in r["attachments"]:
+            mark = "주석" if a["note_chars"] else "  - "
+            titles = ", ".join(a["note_titles"]) if a["note_titles"] else "-"
+            print(f"    [{mark}] {a['file_name']}  {a['doc_kind_name'] or '?'}  주석 절 {a['note_sections']}개 {a['note_chars']:,}자  제목: {titles}")
+
 
 def print_chunks(con: duckdb.DuckDBPyConnection, rcept_no: str, strategy: str, section_part: str | None, limit: int) -> None:
     sql = "SELECT seq, kind, path, char_count, text FROM chunk WHERE rcept_no = ? AND strategy = ?"
@@ -184,6 +240,8 @@ def main(argv=None) -> int:
     b.add_argument("--attachments", action="store_true", help="첨부 파일도 자른다 (기본은 본문만)")
     b.add_argument("--max-chars", type=int, default=MAX_CHARS)
     sub.add_parser("stats")
+    g = sub.add_parser("note-gap", help="본문 주석이 비어 있는 보고서와 그 첨부의 '주석' 절 (읽기만)")
+    g.add_argument("--threshold", type=int, default=NOTE_GAP_THRESHOLD, help="본문 주석 글자 수 기준 (미만이면 비어 있다고 봄)")
     s = sub.add_parser("show")
     s.add_argument("rcept_no")
     s.add_argument("--strategy", default="section")
@@ -210,6 +268,8 @@ def main(argv=None) -> int:
     with connect(read_only=True) as con:
         if args.cmd == "stats":
             print_stats(con)
+        elif args.cmd == "note-gap":
+            print_note_gap(con, args.threshold)
         else:
             print_chunks(con, args.rcept_no, args.strategy, args.section, args.limit)
     return 0
