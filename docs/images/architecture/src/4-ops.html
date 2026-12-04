@@ -22,25 +22,25 @@
  <div class="box"><div class="lt">운영과 배포</div>
   <div class="lap"><div class="lt">노트북 (GPU 있음)</div>
    <div class="grid3">
-    <div class="card" id="dg"><b>적재 스케줄러</b><span class="muted">매일 오전</span></div>
-    <div class="card" id="db" style="border-color:#a9cbc6"><b>원본 창고</b><span class="muted">파일 하나</span></div>
-    <div class="card" id="nj" style="border-color:#c8b6d9"><b>검색용 사본</b><span class="muted">Docker</span></div>
+    <div class="card" id="dg"><b>적재 스케줄러</b><span class="muted">매일 오전<br><span class="tech">Dagster</span></span></div>
+    <div class="card" id="db" style="border-color:#a9cbc6"><b>원본 창고</b><span class="muted">파일 하나<br><span class="tech">DuckDB</span></span></div>
+    <div class="card" id="nj" style="border-color:#c8b6d9"><b>검색용 사본</b><span class="muted"><span class="tech">Neo4j · Docker</span></span></div>
    </div>
    <div class="grid3" style="margin-top:40px"><div></div>
-    <div class="card" id="uv"><b>API 서버</b><span class="muted">질문을 받아 답을 돌려줌</span></div><div></div>
+    <div class="card" id="uv"><b>API 서버</b><span class="muted">질문을 받아 답을 돌려줌<br><span class="tech">FastAPI · uvicorn</span></span></div><div></div>
    </div>
   </div>
   <div class="ext">
    <div class="card" id="us"><b>브라우저</b></div>
-   <div class="card" id="vc"><b>화면 호스팅</b><span class="muted">Vercel</span></div>
-   <div class="card" id="cf"><b>터널</b><span class="muted">노트북을 인터넷에 연결</span></div>
+   <div class="card" id="vc"><b>화면 호스팅</b><span class="muted"><span class="tech">Vercel</span> <span class="tech">React + Vite</span></span></div>
+   <div class="card" id="cf"><b>터널</b><span class="muted">노트북을 인터넷에 연결<br><span class="tech">Cloudflare Tunnel</span></span></div>
   </div>
   <div class="foot">노트북이 꺼지면 서비스도 꺼진다. 1인 프로젝트라 받아들인 제약.</div>
  </div>
  <div class="box"><div class="lt">개발 흐름 — GitHub가 유일한 중계점</div>
   <div class="dev">
    <div class="who" id="w"><b>웹에서 Claude</b>코드·문서를 쓰고 PR을 연다.<br>실제 데이터는 못 본다</div>
-   <div class="gh" id="g"><b>GitHub</b>PR마다 자동 테스트.<br><span class="muted">실패하면 합치지 않는다</span></div>
+   <div class="gh" id="g"><b>GitHub</b>PR마다 자동 테스트 <span class="tech">Actions</span>.<br><span class="muted">실패하면 합치지 않는다</span></div>
    <div class="who" id="v"><b>노트북에서 Claude</b>실제로 돌려 보고 고친다.<br>API 호출과 데이터는 여기서만</div>
   </div>
   <ul class="rules">

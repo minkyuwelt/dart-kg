@@ -12,6 +12,7 @@
 .f{background:var(--duck-bg);border-color:#a9cbc6}
 .rule{background:#fff;border:1px dashed var(--line);border-radius:10px;padding:12px 14px;font-size:14.5px;color:var(--ink-2);line-height:1.5}
 .rule b{color:var(--ink);display:block;margin-bottom:2px;font-size:15px}
+.branch b,.q b{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 </style></head><body><div id="canvas">
 <h1>질문 하나가 처리되는 길</h1>
 <p class="sub">LLM이 데이터베이스를 직접 뒤지지 않는다. 프로그램이 재료를 찾아 주고, LLM은 그 재료로만 답을 쓴다.</p>
@@ -21,16 +22,16 @@
   <div class="rule"><b>기준일</b>날짜가 없으면 오늘. 그 시점에 유효했던 관계만 본다</div>
  </div>
  <div class="col">
-  <div class="card" id="r" style="border-color:#afbfdc;background:var(--ask-bg)"><b>② 분류</b><span class="muted">낱말 규칙으로 질문 종류를 가른다. 애매하면 LLM에게 번호만 고르게</span></div>
+  <div class="card" id="r" style="border-color:#afbfdc;background:var(--ask-bg)"><b>② 분류<span class="tech">규칙 + LLM</span></b><span class="muted">낱말 규칙으로 질문 종류를 가른다. 애매하면 LLM에게 번호만 고르게</span></div>
   <div class="rule"><b>이름 → 번호</b>질문 속 회사·사람 이름을 고유번호로 바꾼다. 틀을 벗어난 질문은 "답할 수 없다"고 한다</div>
  </div>
  <div class="col">
-  <div class="branch g" id="b1"><b>③a 관계 질문 → 그래프 탐색</b>최대주주 따라 위로 · 출자 따라 아래로 · 겸직 · 임원 이력 · 옛 이름 · 그 시점 사실<br><span class="muted">결과: 관계표 + 근거 공시</span></div>
-  <div class="branch f" id="b2"><b>③b 재무 질문 → 재무 표</b>공시 숫자는 그대로, 비율은 "계산값"이라고 표시</div>
-  <div class="branch s" id="b3"><b>③c 글 질문 → 조각 검색</b>뜻으로 찾은 것과 낱말로 찾은 것을 합쳐 상위 5개<br><span class="muted">결과: 조각 5개 + 같은 절의 앞뒤 조각</span></div>
+  <div class="branch g" id="b1"><b>③a 관계 질문 → 그래프 탐색<span class="tech">Neo4j · Cypher 틀</span></b>최대주주 따라 위로 · 출자 따라 아래로 · 겸직 · 임원 이력 · 옛 이름 · 그 시점 사실<br><span class="muted">결과: 관계표 + 근거 공시</span></div>
+  <div class="branch f" id="b2"><b>③b 재무 질문 → 재무 표<span class="tech">DuckDB</span></b>공시 숫자는 그대로, 비율은 "계산값"이라고 표시</div>
+  <div class="branch s" id="b3"><b>③c 글 질문 → 조각 검색<span class="tech">KURE-v3 · Lucene · RRF</span></b>뜻으로 찾은 것과 낱말로 찾은 것을 합쳐 상위 5개<br><span class="muted">결과: 조각 5개 + 같은 절의 앞뒤 조각</span></div>
  </div>
  <div class="col">
-  <div class="card" id="l" style="border-color:#afbfdc;background:var(--ask-bg)"><b>④ 답 쓰기 (LLM)</b><span class="muted">관계표와 조각만 주고, 정해진 형식(답 + 인용 번호)으로만 받는다</span></div>
+  <div class="card" id="l" style="border-color:#afbfdc;background:var(--ask-bg)"><b>④ 답 쓰기 (LLM)<span class="tech">OpenAI API</span></b><span class="muted">관계표와 조각만 주고, 정해진 형식(답 + 인용 번호)으로만 받는다</span></div>
   <div class="rule"><b>"없음"과 "못 찾음"은 다르다</b>그 시점 임원이 전부 들어 있으니 겸직이 0건이면 "없음"이라고 답한다</div>
  </div>
  <div class="col">

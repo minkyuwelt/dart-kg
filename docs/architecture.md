@@ -8,6 +8,8 @@
 
 ![전체 구성](images/architecture/overview.png)
 
+쓰는 기술을 한 줄로 줄이면: 수집·정리는 **Python**(DART 호출은 `requests`, 원문 XML은 `lxml`), 매일 돌리는 건 **Dagster**, 원본 저장은 **DuckDB**, 임베딩은 **KURE-v3**(한국어, GPU), 그래프·벡터·전문검색은 **Neo4j**(Docker, 전문검색은 Lucene `cjk`), 답 생성은 **OpenAI API**, 화면은 **FastAPI** + **React/Vite**(Vercel), 노트북 공개는 **Cloudflare Tunnel**. 각 기술을 고른 이유는 아래 구성 요소 표의 결정 문서 링크에 있습니다.
+
 ## 누가, 무엇을 묻나
 
 은행·금융 쪽에서 일하는 사람이 "2023년 3월 31일 기준 신한은행의 최대주주는 누구였고 근거 공시는 무엇인가", "KB금융 임원 중 자회사에 겸직하는 사람은", "동양생명은 신용위험을 어떻게 관리하는가"처럼 **여러 회사·여러 보고서·특정 시점**을 한 번에 묻습니다. 공시 한 건을 읽어서는 답이 안 나오는 질문들입니다(업무 질문 11개: `docs/plans/usecases.md`). 답에는 반드시 어느 공시에서 나온 값인지 접수번호(`rcept_no`)와 DART 뷰어 링크가 붙습니다.

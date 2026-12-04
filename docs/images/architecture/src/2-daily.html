@@ -14,16 +14,16 @@
 .notes{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:24px}
 </style></head><body><div id="canvas">
 <h1>매일 자동 적재</h1>
-<p class="sub">노트북이 켜져 있는 오전에 여덟 단계가 차례로 돈다. 각 단계는 <b>앞 단계가 새로 만든 것만</b> 처리한다.</p>
+<p class="sub"><span class="tech">Dagster</span> 스케줄 여덟 개가 노트북이 켜져 있는 오전에 차례로 돈다. 각 단계는 <b>앞 단계가 새로 만든 것만</b> 처리한다.</p>
 <div class="tl">
  <div class="step a"><div class="t">10:00</div><b>대상 회사 확인</b><span class="muted">지주 4곳의 출자 현황에서 자회사 59곳</span></div>
  <div class="step a"><div class="t">10:05</div><b>이번 달 공시 목록</b><span class="muted">빠진 날만 채움</span></div>
  <div class="step a"><div class="t">10:45</div><b>보고서 주요 정보</b><span class="muted">최대주주 · 임원 · 출자 · 변동</span></div>
  <div class="step a"><div class="t">10:50</div><b>재무제표</b><span class="muted">연결 · 별도</span></div>
- <div class="step a"><div class="t">11:00</div><b>보고서 원문</b><span class="muted">새 보고서만</span></div>
- <div class="step w"><div class="t">11:30</div><b>관계 표 다시 만들기</b><span class="muted">원본에서 전부 다시</span></div>
- <div class="step n"><div class="t">11:45</div><b>관계 그래프 갱신</b><span class="muted">지우고 통째로 다시</span></div>
- <div class="step n"><div class="t">12:00</div><b>원문 색인</b><span class="muted">쪼개기 → 벡터화 → 색인<br>바뀐 조각만</span></div>
+ <div class="step a"><div class="t">11:00</div><b>보고서 원문</b><span class="muted">새 보고서만 · ZIP 속 XML</span></div>
+ <div class="step w"><div class="t">11:30</div><b>관계 표 다시 만들기</b><span class="muted">원본에서 전부 다시<br><span class="tech">DuckDB</span></span></div>
+ <div class="step n"><div class="t">11:45</div><b>관계 그래프 갱신</b><span class="muted">지우고 통째로 다시<br><span class="tech">Neo4j</span></span></div>
+ <div class="step n"><div class="t">12:00</div><b>원문 색인</b><span class="muted">쪼개기 → 벡터화 → 색인<br>바뀐 조각만<br><span class="tech">lxml</span> <span class="tech">KURE-v3</span> <span class="tech">Neo4j</span></span></div>
 </div>
 <div class="bar"></div>
 <div class="notes">
