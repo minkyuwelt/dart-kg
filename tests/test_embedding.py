@@ -2,6 +2,7 @@
 
 확인하는 것
 1) embed_chunks: 전략의 조각을 임베딩해 chunk_embedding에 넣고, 다시 돌리면 0개(멱등), 조각 해시가 바뀐 것만 다시
+1-1) 조각 순번이 밀려 chunk_id만 바뀐 조각은 같은 해시의 벡터를 복사하고(reused) 계산하지 않는다. prune은 chunk에 없는 chunk_id의 행을 지운다
 2) DenseRetriever: 코사인 유사도 순서, 회사 필터, 재순위가 순서를 바꾼다
 3) guess_corp_code: 질문 속 회사명 → corp_code (가장 긴 이름, "(주)"·"주식회사" 무시, 없으면 None)
 4) make_retriever: dense:<모델>:<전략> 해석, 잘못된 이름은 SystemExit. 가짜 모델 주입
@@ -16,7 +17,7 @@ from src.rag.retrievers import make_retriever
 from src.rag.retrievers.filters import guess_corp_code
 from src.loaders.chunks import build_chunks
 from src.loaders.duckdb_store import connect, upsert_disclosures
-from src.rag.embedding import embed_chunks, embedding_stats, pending_chunks
+from src.rag.embedding import embed_chunks, embedding_stats, pending_chunks, prune_embeddings
 from tests.helpers import TempDuckDBTestCase
 
 WOORI = "20260313000815"
@@ -90,6 +91,33 @@ class EmbeddingTest(TempDuckDBTestCase):
         self.assertEqual((st[0]["model"], st[0]["strategy"], st[0]["embedded"], st[0]["documents"], st[0]["stale"]), ("fake", "section_path", 4, 2, 0))
         # 다른 전략은 아직 0개
         self.assertEqual(len(pending_chunks(self.con, "fake", "section")), 4)
+
+    def test_shifted_chunk_ids_reuse_vectors_by_hash_and_prune_removes_orphans(self):
+        # 파서를 고쳐 보고서 앞쪽에 절이 하나 늘면 그 뒤 조각의 seq(= chunk_id)가 전부 밀린다. 글이 같으면 벡터를 복사하고, 새 글만 계산한다
+        emb = FakeEmbedder()
+        embed_chunks(self.con, emb, "section_path", log=lambda *_: None)
+        before = {r[0]: r[1] for r in self.con.execute(
+            "SELECT c.text_hash, e.vector FROM chunk c JOIN chunk_embedding e USING (chunk_id) WHERE c.strategy = 'section_path'").fetchall()}
+        self._section(WOORI, 0, "I. 회사의 개요", "우리은행은 1899년에 설립된 은행입니다.")     # 맨 앞에 새 절 → 우리은행 조각 2개가 seq 1·2로 밀림
+        build_chunks(self.con, [WOORI], ["section_path"])
+        self.assertEqual(len(pending_chunks(self.con, "fake", "section_path")), 3)         # 밀린 2개 + 새 1개
+        stats = embed_chunks(self.con, emb, "section_path", log=lambda *_: None)
+        self.assertEqual((stats["reused"], stats["pending"], stats["embedded"]), (2, 1, 1))
+        after = {r[0]: r[1] for r in self.con.execute(
+            "SELECT c.text_hash, e.vector FROM chunk c JOIN chunk_embedding e USING (chunk_id) WHERE c.strategy = 'section_path'").fetchall()}
+        for h, v in before.items():
+            self.assertEqual(after[h], v)                                                   # 복사된 벡터는 전과 같다
+        self.assertEqual(len(after), 5)
+        # 순번이 밀리기만 하면 chunk_id는 늘어날 뿐이라 고아 행이 없다 → prune은 0
+        self.assertEqual(self.con.execute("SELECT count(*) FROM chunk_embedding").fetchone()[0], 5)
+        self.assertEqual(prune_embeddings(self.con, "fake"), 0)
+        # 절이 줄어 조각 수가 줄면(신한은행 절 하나 삭제 후 재청킹) 사라진 chunk_id의 행이 고아로 남는다 → prune이 지운다
+        self.con.execute("DELETE FROM document_section WHERE rcept_no = ? AND section_id = 2", [SHINHAN])
+        build_chunks(self.con, [SHINHAN], ["section_path"])
+        self.assertEqual(self.con.execute("SELECT count(*) FROM chunk_embedding").fetchone()[0], 5)
+        self.assertEqual(prune_embeddings(self.con, "fake"), 1)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM chunk_embedding").fetchone()[0], 4)
+        self.assertEqual(embed_chunks(self.con, emb, "section_path", log=lambda *_: None)["embedded"], 0)
 
     def test_dense_retriever_orders_by_similarity_and_filters_by_corp(self):
         emb = FakeEmbedder()
