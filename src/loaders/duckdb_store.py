@@ -1,6 +1,6 @@
 """DuckDB 연결과 공통 적재 함수.
 
-DuckDB 파일 위치는 .env의 DUCKDB_PATH (없으면 저장소 루트의 data/dartkg.duckdb).
+DuckDB 파일 위치는 .env의 DUCKDB_PATH (없으면 저장소 루트의 data/dartkg.duckdb). 메모리 한도는 DUCKDB_MEMORY_LIMIT (없으면 4GB).
 
 주의: DuckDB는 파일을 프로세스 단위로 잠근다. 동시에 가능한 조합은 둘뿐이다.
 - 쓰기 연결을 연 프로세스 하나만, 또는
@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "sql" / "schema.sql"
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "dartkg.duckdb"
+DEFAULT_MEMORY_LIMIT = "4GB"   # .env의 DUCKDB_MEMORY_LIMIT로 바꿀 수 있다
 
 
 def db_path() -> Path:
@@ -52,6 +53,11 @@ def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
         raise FileNotFoundError(f"DuckDB 파일이 없습니다: {path} (먼저 파이프라인을 한 번 실행하세요)")
     path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(path), read_only=read_only)
+    # DuckDB는 기본으로 컴퓨터 메모리의 80%까지 캐시로 쓴다. 노트북 WSL은 Docker(Neo4j)와 메모리를 나눠 쓰므로 그대로 두면
+    # 12GB짜리 벡터 표를 읽는 작업에서 가상머신 메모리가 바닥나 WSL이 죽었다 (2026-12-07). 한도를 넘는 중간 결과는 디스크(temp_directory)로 넘긴다
+    con.execute(f"SET memory_limit = '{os.getenv('DUCKDB_MEMORY_LIMIT') or DEFAULT_MEMORY_LIMIT}'")
+    if not read_only:
+        con.execute(f"SET temp_directory = '{path.parent / (path.name + '.tmp')}'")
     if not read_only:
         con.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
     return con
