@@ -37,6 +37,10 @@
 찾아 앞 글은 현재 절에 남긴다. 콜론 없이 본문이 바로 붙은 소제목("1. 지배기업의 개요지배기업인 주식회사…", 국민카드·하나캐피탈·
 신한 계열 전부)은 본문 첫 표식("(1)"·"가."·"지배기업인"·"당사는"…) 앞까지를 제목으로 어림한다 (split_fused_heading). 절 경계는
 맞고 제목 글자가 조금 틀릴 수 있다.
+
+정정신고 절 (2026-12-07): `[기재정정]` 보고서 첫 절 `정 정 신 고 (보고)`에 정정 후 글을 통째로 붙인 경우(케이비캐피탈 0642·0609, 주석 전체
+73,543자)는 `(주N) 정정 전/후 …` 표식 문단마다 하위 절을 열어 `정 정 신 고 (보고) > (주2) 정정 후 3. 연결재무제표 주석 > 1. 일반사항`처럼
+경로를 준다 (_Walker._amend_markers, AMEND_* 상수 설명). 그 아래 소제목은 위 주석 규칙이 그대로 나눈다.
 """
 
 import json
@@ -78,7 +82,17 @@ FUSED_TITLE_MAX = 30
 # 문장이 같은 문단에 있고 전체가 40자 이내여서 SHORT 규칙이 통째로 제목으로 삼았다(문장은 글에서 사라짐). 표식 뒤가 문장으로
 # 끝나면(마침표·"다") 거기서 나눈다. "3. 종속기업 (이하 '연결회사')"처럼 표식이 있어도 문장이 아니면 제목 그대로
 SENTENCE_END_RE = re.compile(r"[.。다]\s*$")
-NOTE_HEADING_GAP = 3  # 앞 소제목 번호와의 허용 간격 (SPAN에 든 소제목을 놓쳐도 다음 것부터 이어 간다)
+NOTE_HEADING_GAP = 3
+# 정정신고 절 (2026-12-07, 노트북 실측 케이비캐피탈 20260317000642·0609): `정 정 신 고 (보고)` 절의 정정사항 표 한 행이
+# `III. 재무에 관한 사항 3. 연결재무제표주석 | - | 주석 내용 누락 | (주1) 정정 전 | (주2) 정정 후`이고, 표 뒤에 문단
+# `(주1) 정정 전 3. 연결재무제표 주석 (주2) 정정 후 3. 연결재무제표 주석`과 주석 전체(문단 450개·표 300개)가 이어진다.
+# 소제목 규칙은 절 제목에 "주석"이 있을 때만 켜지므로 전부 한 절(73,543자)이 됐다. → `(주N) 정정 전/후 …` 표식마다 하위 절을 열면
+# 제목에 "주석"이 들어가 소제목 규칙이 그대로 이어진다. 한 문단에 표식이 둘이면 뒤따르는 글은 마지막 표식의 절로 간다(앞 것은 빈 절로 남아
+# "정정 전: 없음"을 뜻한다). `(주4) 정정 후`처럼 표식 뒤에 대상이 없으면 바로 다음 짧은 문단(`5. 재무제표 주석`)을 제목에 붙인다.
+# 나머지 정정본 58개는 표식이 표 칸 안에만 있어 문단으로 나오지 않는다 (바뀌지 않음)
+AMEND_SECTION_RE = re.compile(r"정\s*정\s*신\s*고")
+AMEND_MARKER_RE = re.compile(r"\(\s*주\s*\d{1,2}\s*\)\s*정\s*정\s*[전후]")
+AMEND_TITLE_MAX = 40  # 표식 뒤 대상이 없을 때 제목에 붙일 다음 문단의 최대 길이  # 앞 소제목 번호와의 허용 간격 (SPAN에 든 소제목을 놓쳐도 다음 것부터 이어 간다)
 
 
 @dataclass
@@ -305,6 +319,7 @@ class _Walker:
     def __init__(self):
         self.sections: list[Section] = []
         self.stack: list[Section] = []
+        self.amend_pending: Section | None = None  # 대상 없이 열린 `(주N) 정정 후` 절 — 다음 짧은 문단을 제목에 붙인다
 
     def current(self) -> Section:
         if not self.stack:
@@ -330,6 +345,13 @@ class _Walker:
 
     def add_paragraph(self, text: str) -> None:
         """문단을 현재 절에 넣는다. 단, "주석" 절 바로 아래의 `N. 제목 :` 문단은 소제목이라 하위 절을 연다 (모듈 설명 참조)."""
+        if self._amend_markers(text):
+            return
+        pending, self.amend_pending = self.amend_pending, None
+        if pending is not None and pending is self.current() and len(text) <= AMEND_TITLE_MAX:
+            pending.title = f"{pending.title} {text}"
+            pending.path = f"{pending.path} {text}"
+            return
         heading = self._note_heading(text)
         if heading is None:
             self.current().paragraphs.append(text)
@@ -342,6 +364,25 @@ class _Walker:
         section.note_no = number
         if rest:
             section.paragraphs.append(rest)
+
+    def _amend_markers(self, text: str) -> bool:
+        """정정신고 절 안의 `(주N) 정정 전/후 …` 표식 문단이면 표식마다 그 절 바로 아래에 하위 절을 열고 True (모듈 상수 설명 참조).
+        표식 앞 글은 현재 절에 남고, 뒤따르는 문단·표는 마지막 표식의 절로 간다."""
+        markers = list(AMEND_MARKER_RE.finditer(text))
+        if not markers:
+            return False
+        root = next((s for s in reversed(self.stack) if AMEND_SECTION_RE.search(s.title)), None)
+        if root is None:
+            return False
+        before = text[: markers[0].start()].strip()
+        if before:
+            self.current().paragraphs.append(before)
+        section = None
+        for i, m in enumerate(markers):
+            end = markers[i + 1].start() if i + 1 < len(markers) else len(text)
+            section = self.open(root.depth + 1, text[m.start():end].strip(), None, None, None, explicit=False)
+            self.amend_pending = section if not text[m.end():end].strip() else None
+        return True
 
     def _note_heading(self, text: str) -> tuple[str, int, str, str] | None:
         """현재 절이 주석 뿌리("…주석" 제목의 절)거나 이 규칙으로 연 소제목 절일 때만, 다음 번호의 소제목을 찾아

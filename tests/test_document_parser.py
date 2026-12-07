@@ -471,3 +471,78 @@ class NoteParagraphHeadingTest(unittest.TestCase):
         titles = [s.title for s in parsed.sections]
         self.assertEqual(titles.count("1. 지배기업의 개요 (연결)"), 1)
         self.assertNotIn("1. 지배기업", [s.title for s in parsed.sections if s.note_no is not None])
+
+
+AMEND_XML = """<?xml version="1.0" encoding="utf-8"?>
+<DOCUMENT xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="dart4.xsd">
+<DOCUMENT-NAME ACODE="11011">사업보고서</DOCUMENT-NAME>
+<COMPANY-NAME AREGCIK="00000000">테스트캐피탈 주식회사</COMPANY-NAME>
+<BODY>
+<SECTION-1><TITLE ATOC="Y" ATOCID="1">정 정 신 고 (보고)</TITLE>
+<P>2. 정정대상 공시서류의 최초제출일 : 2026년 3월 13일</P>
+<P>3. 정정사항</P>
+<TABLE><THEAD><TR><TH>항 목</TH><TH>정정사유</TH><TH>정 정 전</TH><TH>정 정 후</TH></TR></THEAD>
+<TBODY><TR><TD>III. 재무에 관한 사항 3. 연결재무제표주석</TD><TD>주석 내용 누락</TD><TD>(주1) 정정 전</TD><TD>(주2) 정정 후</TD></TR></TBODY></TABLE>
+<P>(주1) 정정 전 3. 연결재무제표 주석 (주2) 정정 후 3. 연결재무제표 주석</P>
+<P>제37기 2025년 12월 31일 현재</P>
+<P>1. 일반사항지배회사인 테스트캐피탈 주식회사의 개요는 다음과 같습니다.</P>
+<TABLE><THEAD><TR><TH>주주명</TH><TH>지분율</TH></TR></THEAD><TBODY><TR><TD>지주</TD><TD>100</TD></TR></TBODY></TABLE>
+<P>2. 중요한 회계정책다음은 연결재무제표 작성에 적용된 중요한 회계정책입니다.</P>
+<P>(주3) 정정 전 5. 재무제표 주석</P>
+<P>(주4) 정정 후</P>
+<P>5. 재무제표 주석</P>
+<P>주석</P>
+<P>1. 일반사항</P>
+<P>회사는 1989년 9월에 설립되었습니다.</P>
+</SECTION-1>
+<SECTION-1><TITLE ATOC="Y" ATOCID="2">I. 회사의 개요</TITLE>
+<P>(주1) 정정 전 이 글은 정정신고 절 밖이라 문단으로 남는다.</P>
+</SECTION-1>
+</BODY>
+</DOCUMENT>
+"""
+
+
+class AmendmentSectionTest(unittest.TestCase):
+    """정정신고 절에 통째로 붙은 정정 후 글을 `(주N) 정정 전/후` 표식마다 하위 절로 나눈다 (2026-12-07, 케이비캐피탈 0642 모양)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.parsed = parse_document_xml("20260317000642.xml", AMEND_XML.encode("utf-8"))
+        cls.by_title = {s.title: s for s in cls.parsed.sections}
+
+    def test_markers_open_subsections_under_amendment_root(self):
+        root = self.by_title["정 정 신 고 (보고)"]
+        self.assertEqual(root.paragraphs, ["2. 정정대상 공시서류의 최초제출일 : 2026년 3월 13일", "3. 정정사항"])
+        self.assertEqual(len(root.tables), 1)  # 정정사항 표는 뿌리 절에 남는다
+        before = self.by_title["(주1) 정정 전 3. 연결재무제표 주석"]
+        after = self.by_title["(주2) 정정 후 3. 연결재무제표 주석"]
+        self.assertEqual((before.depth, after.depth), (2, 2))
+        self.assertEqual((before.paragraphs, before.tables), ([], []))  # 정정 전은 비어 있다 ("주석 내용 누락")
+        self.assertEqual(after.path, "정 정 신 고 (보고) > (주2) 정정 후 3. 연결재무제표 주석")
+        self.assertEqual(after.paragraphs, ["제37기 2025년 12월 31일 현재"])
+        self.assertTrue(after.is_note)
+
+    def test_note_headings_split_inside_amended_copy(self):
+        after = self.by_title["(주2) 정정 후 3. 연결재무제표 주석"]
+        general, = [s for s in self.parsed.sections if s.title == "1. 일반사항" and s.parent_section_id == after.section_id]
+        self.assertEqual(general.path, "정 정 신 고 (보고) > (주2) 정정 후 3. 연결재무제표 주석 > 1. 일반사항")
+        self.assertEqual(general.paragraphs, ["지배회사인 테스트캐피탈 주식회사의 개요는 다음과 같습니다."])
+        self.assertEqual(len(general.tables), 1)  # 표는 소제목 절로 들어간다
+        self.assertTrue(general.is_note)
+        policy = self.by_title["2. 중요한 회계정책"]
+        self.assertEqual(policy.parent_section_id, after.section_id)
+
+    def test_marker_without_subject_takes_next_short_paragraph_as_title(self):
+        self.assertIn("(주3) 정정 전 5. 재무제표 주석", self.by_title)
+        after = self.by_title["(주4) 정정 후 5. 재무제표 주석"]
+        self.assertEqual(after.path, "정 정 신 고 (보고) > (주4) 정정 후 5. 재무제표 주석")
+        self.assertEqual(after.paragraphs, ["주석"])
+        general = [s for s in self.parsed.sections if s.title == "1. 일반사항" and s.parent_section_id == after.section_id]
+        self.assertEqual(len(general), 1)
+        self.assertEqual(general[0].paragraphs, ["회사는 1989년 9월에 설립되었습니다."])
+
+    def test_following_top_section_is_unaffected_and_marker_outside_root_stays_paragraph(self):
+        overview = self.by_title["I. 회사의 개요"]
+        self.assertEqual((overview.depth, overview.path), (1, "I. 회사의 개요"))
+        self.assertEqual(overview.paragraphs, ["(주1) 정정 전 이 글은 정정신고 절 밖이라 문단으로 남는다."])
