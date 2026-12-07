@@ -19,8 +19,8 @@ DART 공시를 자동 수집해 기업·주주·임원 관계를 지식그래프
 
 기술 선정 근거: `docs/decisions/0001-tech-stack.md`, 한국어 전문검색 방식: `docs/decisions/0004-korean-fulltext.md`
 
-현재 단계: **Phase 3·4 완료** (2026-11-26, 개선 2026-11-27). Phase 2는 2026-11-23(백필 618개 보고서, 시점 질의 5개 검증). Phase 3·4는 평가까지 끝남 — 검색 hit@5 공시 1.000·섹션 0.818(55개, 2026-12-07 정정신고·첫 낱말 파서 뒤 재측정, 12-04 0.792/53개에서 떨어진 질문 0. 12-03은 0.774/0.750), LLM 답 맞음 53/부분 3/틀림 0(58개, 2026-12-04 — 주석 파서 뒤 바뀐 네 문항만 재채점, d007 맞음→부분. 12-03은 54/2/0), 라우팅 규칙만 53/53(일반 4개는 T2 허용. 58개도 틀림 0) → `docs/decisions/0010`·`0011`, `docs/devlog/2026-11-27.md`. 검색이 놓친 질문은 `PYTHONPATH=. python notebooks/rank_diag.py <id>`로 정답 조각의 벡터·전문검색·하이브리드 순위를 먼저 본다
-다음: `docs/devlog/2026-12-07.md` "다음"(60개 LLM 재채점 — 맥 이전은 접고 이 노트북에서 끝낸다, 0016 대상 확대 결정 조건), 평가에서 나온 개선 후보(0010·0011 "개선 후보" — 이웃 조각은 11-27 완료), 매일 운영 확인(`src.pipeline.status`), 화면(Vite + React `web/`, 0013 — 질문·변화 리포트·회사 페이지 11-27, 질문 이력까지 네 페이지. 배포는 노트북 uvicorn + Cloudflare 터널 + Vercel, 절차는 README "Vercel에 올리기"). 계획 문서: `docs/plans/phase3.md`(완료 표시), 0011 "다시 판단할 조건"
+현재 단계: **Phase 3·4 완료** (2026-11-26, 개선 2026-11-27). Phase 2는 2026-11-23(백필 618개 보고서, 시점 질의 5개 검증). Phase 3·4는 평가까지 끝남 — 검색 hit@5 공시 1.000·섹션 0.818(55개, 2026-12-07 정정신고·첫 낱말 파서 뒤 재측정, 12-04 0.792/53개에서 떨어진 질문 0. 12-03은 0.774/0.750), LLM 답 맞음 57/부분 3/틀림 0(60개 전부, 2026-12-07 15차 — 부분은 d007·g12·d033. d033은 이웃 조각을 LLM이 쓸지 말지 흔들림, 다시 돌리면 맞음. 12-04는 58개 53/3/0), 라우팅 규칙만 53/53(일반 4개는 T2 허용. 60개도 틀림 0) → `docs/decisions/0010`·`0011`, `docs/devlog/2026-11-27.md`. 검색이 놓친 질문은 `PYTHONPATH=. python notebooks/rank_diag.py <id>`로 정답 조각의 벡터·전문검색·하이브리드 순위를 먼저 본다
+다음: `docs/devlog/2026-12-07.md` "다음"(60개 LLM 재채점은 끝(57/3/0). 남은 것: 이웃 조각 합쳐 넘기기 후보(0010 15차), `status` 2주 안정 → 0016 대상 확대 결정), 평가에서 나온 개선 후보(0010·0011 "개선 후보" — 이웃 조각은 11-27 완료), 매일 운영 확인(`src.pipeline.status`), 화면(Vite + React `web/`, 0013 — 질문·변화 리포트·회사 페이지 11-27, 질문 이력까지 네 페이지. 배포는 노트북 uvicorn + Cloudflare 터널 + Vercel, 절차는 README "Vercel에 올리기"). 계획 문서: `docs/plans/phase3.md`(완료 표시), 0011 "다시 판단할 조건"
 방향: `docs/plans/usecases.md` — 누가 쓰나, 업무 질문 11개, 비슷한 서비스와 차별점 5개. 기능을 넣을지는 이 문서의 질문을 돕는지로 판단한다
 Phase 4 설계 전 조사: `docs/plans/phase4-research.md` — 논문·도구마다 채택/보류/제외와 이유. 0011은 이 문서 5절의 뼈대로 쓴다
 
@@ -47,7 +47,7 @@ src/api/           FastAPI — 기존 함수를 HTTP로 감싼다 (0013)
 web/               화면 — Vite + React SPA (0013). API 응답을 그대로 보여 주고 새 로직을 두지 않는다. `cd web && npm run dev`, CI가 lint·build
 sql/schema.sql     DuckDB 테이블 정의
 tests/             오프라인 테스트 (DART API를 호출하지 않음, `python -m unittest discover -s tests -t .`)
-eval/              평가 세트: questions.jsonl(ready 60개 — 재무 f001~f005는 2026-12-03, 케이비캐피탈 첨부 주석 d095·d096은 2026-12-07. 검색 숫자는 55개("없음" 5개 제외) 기준, LLM 숫자는 아직 58개 기준), run.py(검색 hit@5·LLM 채점표), routing.py(라우팅 정확도), compare.py(결과 파일 두 개를 질문별로 비교), 질문 초안 도구. 검색 함수는 src/rag/retrievers/에 있고 여기서는 가져다 쓰기만 한다. 정답은 사람이 뷰어에서 확인한 것만
+eval/              평가 세트: questions.jsonl(ready 60개 — 재무 f001~f005는 2026-12-03, 케이비캐피탈 첨부 주석 d095·d096은 2026-12-07. 검색 숫자는 55개("없음" 5개 제외) 기준, LLM 숫자는 60개 전부 기준(2026-12-07부터)), run.py(검색 hit@5·LLM 채점표), routing.py(라우팅 정확도), compare.py(결과 파일 두 개를 질문별로 비교), 질문 초안 도구. 검색 함수는 src/rag/retrievers/에 있고 여기서는 가져다 쓰기만 한다. 정답은 사람이 뷰어에서 확인한 것만
 dagster_home/      Dagster 인스턴스 설정 (dagster.yaml만 커밋)
 notebooks/         탐색·실험용
 docs/decisions/    기술 결정 기록 (NNNN-제목.md)
