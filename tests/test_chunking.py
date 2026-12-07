@@ -5,6 +5,7 @@
 2) 표 → 문장: 머리행 여러 줄을 열 이름으로 합치고 "열이름: 값", 병합 복제 칸은 한 번만, 머리행 없는 표는 값만
 3) 전략: section은 섹션 울타리·표 따로, section_path는 embed_text에만 꼬리표, fixed는 섹션 무시 고정 길이
 4) DB: build_chunks 멱등(두 번 돌려도 수 같음), 본문 파일만/첨부 포함, --from-eval 접수번호, stats
+5) 본문 주석이 없는 보고서는 첨부 감사보고서의 주석(is_note) 절만 함께 자른다 (note_fallback). 본문에 주석이 있으면 첨부는 안 자른다
 5) 검색: chunk:<전략> 검색기가 평가 지표에 그대로 들어간다
 """
 
@@ -15,7 +16,7 @@ from pathlib import Path
 from eval.metrics import hit_at_k
 from src.rag.retrievers import make_retriever
 from src.loaders.chunking import DocMeta, SectionData, chunk_sections, pack, split_long, table_header_names, table_to_lines
-from src.loaders.chunks import build_chunks, chunk_stats, eval_rcept_nos, parsed_rcept_nos
+from src.loaders.chunks import build_chunks, chunk_stats, eval_rcept_nos, files_of, note_fallback_files, parsed_rcept_nos
 from src.loaders.duckdb_store import connect, upsert_disclosures
 from tests.helpers import TempDuckDBTestCase
 
@@ -141,12 +142,20 @@ class BuildChunksTest(TempDuckDBTestCase):
         self._insert(self.RCEPT + ".xml", 2, "VIII. 임원 > 1. 임원 현황", "가. 임원 현황", [EXEC_TABLE])
         self._insert(self.RCEPT + "_00760.xml", 1, "감사보고서", "감사 의견은 적정입니다.", [])
 
-    def _insert(self, file_name, section_id, path, text, tables):
+    def _insert(self, file_name, section_id, path, text, tables, is_note=False, kind_name="사업보고서", rcept_no=None):
         title = path.split(" > ")[-1]
         self.con.execute(
-            "INSERT INTO document_section VALUES (?, ?, '11011', '사업보고서', ?, NULL, 1, NULL, NULL, NULL, ?, ?, false, true, ?, ?, ?, ?)",
-            [self.RCEPT, file_name, section_id, title, path, text, json.dumps(tables, ensure_ascii=False), len(text), len(tables)],
+            "INSERT INTO document_section VALUES (?, ?, '11011', ?, ?, NULL, 1, NULL, NULL, NULL, ?, ?, ?, true, ?, ?, ?, ?)",
+            [rcept_no or self.RCEPT, file_name, kind_name, section_id, title, path, is_note, text, json.dumps(tables, ensure_ascii=False),
+             len(text), len(tables)],
         )
+
+    def _insert_attachment_notes(self, rcept_no, file_name, kind_name="연결감사보고서"):
+        base = "(첨부)연 결 재 무 제 표 > 주석"
+        self._insert(file_name, 2, "독립된 감사인의 감사보고서", "감사 의견은 적정입니다.", [], kind_name=kind_name, rcept_no=rcept_no)
+        self._insert(file_name, 3, base + " > ·1. 일반사항", "지배회사는 여신전문금융업을 영위합니다.", [], is_note=True, kind_name=kind_name, rcept_no=rcept_no)
+        self._insert(file_name, 4, base + " > ·2. 중요한 회계정책", "연결재무제표는 한국채택국제회계기준에 따라 작성되었습니다.", [], is_note=True,
+                     kind_name=kind_name, rcept_no=rcept_no)
 
     def test_build_is_idempotent_and_main_file_only_by_default(self):
         stats = build_chunks(self.con, [self.RCEPT], ["section", "section_path"])
@@ -165,7 +174,39 @@ class BuildChunksTest(TempDuckDBTestCase):
         stats = build_chunks(self.con, [self.RCEPT, "20990101000001"], ["fixed"], attachments=True)
         self.assertEqual(stats["files"], 2)
         self.assertEqual(stats["no_sections"], ["20990101000001"])
+        self.assertEqual(stats["note_fallback"], [])
         self.assertEqual(self.con.execute("SELECT count(DISTINCT file_name) FROM chunk").fetchone()[0], 2)
+
+    def test_main_without_notes_borrows_attachment_note_sections_only(self):
+        # 케이비캐피탈 2025.12 모양: 본문에 주석 0자, 첨부 연결감사보고서에 주석. --attachments 없이도 첨부의 주석 절만 함께 자른다
+        kb = "20260313001068"
+        upsert_disclosures(self.con, [{"rcept_no": kb, "corp_code": "00111111", "corp_name": "케이비캐피탈", "stock_code": "", "corp_cls": "N",
+                                       "report_nm": "사업보고서 (2025.12)", "flr_nm": "케이비캐피탈", "rcept_dt": "20260313", "rm": ""}])
+        self._insert(kb + ".xml", 1, "I. 회사의 개요", "케이비캐피탈은 여신전문금융회사입니다.", [], rcept_no=kb)
+        self._insert_attachment_notes(kb, kb + "_00761.xml")
+        self._insert(kb + "_00762.xml", 1, "내부회계관리제도 감사보고서", "내부회계 의견.", [], kind_name="내부회계관리제도감사보고서", rcept_no=kb)
+        self.assertEqual(note_fallback_files(self.con, kb), [kb + "_00761.xml"])            # 주석이 있는 감사보고서만, 내부회계 첨부는 아님
+        self.assertEqual(files_of(self.con, kb, attachments=False), [(kb + ".xml", False), (kb + "_00761.xml", True)])
+        stats = build_chunks(self.con, [kb], ["section_path"])
+        self.assertEqual((stats["files"], stats["note_fallback"]), (2, [kb]))
+        rows = self.con.execute("SELECT file_name, path, is_note FROM chunk WHERE rcept_no = ? ORDER BY file_name, seq", [kb]).fetchall()
+        self.assertEqual(rows, [(kb + ".xml", "I. 회사의 개요", False),
+                                (kb + "_00761.xml", "(첨부)연 결 재 무 제 표 > 주석 > ·1. 일반사항", True),
+                                (kb + "_00761.xml", "(첨부)연 결 재 무 제 표 > 주석 > ·2. 중요한 회계정책", True)])  # 감사의견 절은 안 들어감
+        self.assertTrue(rows[1][1] in self.con.execute(
+            "SELECT embed_text FROM chunk WHERE chunk_id = ?", [f"section_path:{kb}:{kb}_00761.xml:0"]).fetchone()[0])
+        again = build_chunks(self.con, [kb], ["section_path"])                            # 멱등
+        self.assertEqual(again["chunks"]["section_path"], 3)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM chunk WHERE rcept_no = ?", [kb]).fetchone()[0], 3)
+
+    def test_main_with_notes_does_not_borrow_attachment(self):
+        # 본문에 주석이 충분히 있으면(1,000자 이상) 첨부 감사보고서의 주석은 본문과 겹치므로 자르지 않는다
+        self._insert(self.RCEPT + ".xml", 3, "III. 재무에 관한 사항 > 3. 연결재무제표 주석 > 1. 일반사항", "주석 글. " * 300, [], is_note=True)
+        self._insert_attachment_notes(self.RCEPT, self.RCEPT + "_00761.xml")
+        self.assertEqual(note_fallback_files(self.con, self.RCEPT), [])
+        stats = build_chunks(self.con, [self.RCEPT], ["section"])
+        self.assertEqual((stats["files"], stats["note_fallback"]), (1, []))
+        self.assertEqual(self.con.execute("SELECT count(DISTINCT file_name) FROM chunk").fetchone()[0], 1)
 
     def test_stats_and_eval_and_parsed_rcept_nos(self):
         build_chunks(self.con, [self.RCEPT], ["section"])

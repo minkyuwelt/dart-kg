@@ -2,6 +2,9 @@
 
 멱등성: build는 같은 (전략, 접수번호)의 조각을 지우고 다시 넣는다. 재실행해도 중복이 없다.
 기본은 본문 파일({rcept_no}.xml)만 자른다. 첨부(감사보고서 등)는 --attachments를 주면 함께 자른다.
+예외 하나(2026-12-07): 본문에 재무제표 주석이 없는 보고서(주석을 첨부 감사보고서에만 실은 경우, 케이비캐피탈 2025.12)는
+--attachments 없이도 첨부 감사보고서·연결감사보고서의 주석(is_note) 절만 함께 자른다. 보고서마다 build_chunks 안에서 자동으로 정하므로
+Dagster chunks 자산도 같은 규칙을 탄다. 다른 첨부 절(감사의견 등)은 본문과 겹치므로 자르지 않는다.
 평가 세트 근거 보고서만 자르려면 --from-eval (eval/questions.jsonl의 evidence_rcept_no 모음, 2026-11-24 사용자 결정).
 
 CLI (저장소 루트에서, API 호출 없음):
@@ -28,11 +31,12 @@ from src.loaders.duckdb_store import REPO_ROOT, connect
 DEFAULT_QUESTIONS = REPO_ROOT / "eval" / "questions.jsonl"
 
 
-def load_sections(con: duckdb.DuckDBPyConnection, rcept_no: str, file_name: str) -> list[SectionData]:
+def load_sections(con: duckdb.DuckDBPyConnection, rcept_no: str, file_name: str, notes_only: bool = False) -> list[SectionData]:
+    """한 파일의 절. notes_only면 재무제표 주석(is_note) 절만 — 본문 주석이 비어 있어 첨부 감사보고서에서 주석만 빌려올 때."""
     rows = con.execute(
         """SELECT section_id, path, title, is_note, text, tables FROM document_section
-           WHERE rcept_no = ? AND file_name = ? AND (char_count > 0 OR table_count > 0) ORDER BY section_id""",
-        [rcept_no, file_name],
+           WHERE rcept_no = ? AND file_name = ? AND (char_count > 0 OR table_count > 0) AND (NOT ? OR is_note) ORDER BY section_id""",
+        [rcept_no, file_name, notes_only],
     ).fetchall()
     return [SectionData(r[0], r[1], r[2], bool(r[3]), r[4] or "", json.loads(r[5]) if r[5] else []) for r in rows]
 
@@ -43,13 +47,41 @@ def doc_meta(con: duckdb.DuckDBPyConnection, rcept_no: str, file_name: str) -> D
     return DocMeta(rcept_no, file_name, corp_code, corp_name, report_nm)
 
 
-def files_of(con: duckdb.DuckDBPyConnection, rcept_no: str, attachments: bool) -> list[str]:
-    if not attachments:
-        main = f"{rcept_no}.xml"
-        n = con.execute("SELECT count(*) FROM document_section WHERE rcept_no = ? AND file_name = ?", [rcept_no, main]).fetchone()[0]
-        return [main] if n else []
-    rows = con.execute("SELECT DISTINCT file_name FROM document_section WHERE rcept_no = ? ORDER BY file_name", [rcept_no]).fetchall()
+NOTE_GAP_THRESHOLD = 1000  # 본문 주석 글자가 이보다 적으면 "본문에 주석이 없다"로 본다 (케이비캐피탈 2025.12는 0자)
+NOTE_FALLBACK_KINDS = ("감사보고서", "연결감사보고서")  # 본문 주석이 없을 때 주석을 빌려오는 첨부의 doc_kind_name
+
+
+def note_fallback_files(con: duckdb.DuckDBPyConnection, rcept_no: str, threshold: int = NOTE_GAP_THRESHOLD) -> list[str]:
+    """본문 파일의 주석(is_note) 글자가 threshold 미만이면, 주석 절이 있는 첨부 감사보고서·연결감사보고서 파일 이름을 돌려준다.
+
+    본문에 주석이 있으면 빈 목록 — 첨부 감사보고서의 주석은 본문 주석과 같은 내용이라 둘 다 자르면 조각이 두 배로 겹친다.
+    첨부 쪽 is_note는 파서가 경로 "재무제표 > 주석"으로 판정한다 (document_parser.NOTE_PATH_RE). 주석이 첨부에도 없으면 빈 목록.
+    """
+    main_chars = con.execute(
+        "SELECT coalesce(sum(CASE WHEN is_note THEN char_count ELSE 0 END), 0) FROM document_section WHERE rcept_no = ? AND file_name = ?",
+        [rcept_no, f"{rcept_no}.xml"],
+    ).fetchone()[0]
+    if main_chars >= threshold:
+        return []
+    rows = con.execute(
+        """SELECT DISTINCT file_name FROM document_section
+           WHERE rcept_no = ? AND file_name <> ? AND is_note AND doc_kind_name IN (SELECT unnest(?::VARCHAR[])) ORDER BY file_name""",
+        [rcept_no, f"{rcept_no}.xml", list(NOTE_FALLBACK_KINDS)],
+    ).fetchall()
     return [r[0] for r in rows]
+
+
+def files_of(con: duckdb.DuckDBPyConnection, rcept_no: str, attachments: bool) -> list[tuple[str, bool]]:
+    """자를 파일 목록 [(file_name, notes_only)]. 기본은 본문 하나 + (본문 주석이 없을 때만) 첨부 감사보고서의 주석 절.
+    attachments=True면 첨부 파일 전부를 통째로."""
+    if attachments:
+        rows = con.execute("SELECT DISTINCT file_name FROM document_section WHERE rcept_no = ? ORDER BY file_name", [rcept_no]).fetchall()
+        return [(r[0], False) for r in rows]
+    main = f"{rcept_no}.xml"
+    n = con.execute("SELECT count(*) FROM document_section WHERE rcept_no = ? AND file_name = ?", [rcept_no, main]).fetchone()[0]
+    if not n:
+        return []
+    return [(main, False)] + [(f, True) for f in note_fallback_files(con, rcept_no)]
 
 
 def chunk_rows(meta: DocMeta, chunks: list[Chunk]) -> list[list]:
@@ -60,11 +92,15 @@ def chunk_rows(meta: DocMeta, chunks: list[Chunk]) -> list[list]:
 
 def build_chunks(con: duckdb.DuckDBPyConnection, rcept_nos: list[str], strategies: list[str], attachments: bool = False,
                  max_chars: int = MAX_CHARS) -> dict:
-    """접수번호들을 전략별로 잘라 chunk 테이블에 넣는다. 돌려주는 값: {"documents", "files", "chunks": {전략: 수}, "no_sections": [...]}."""
+    """접수번호들을 전략별로 잘라 chunk 테이블에 넣는다.
+
+    돌려주는 값: {"documents", "files", "chunks": {전략: 수}, "no_sections": [...], "note_fallback": [...]}.
+    note_fallback은 본문 주석이 없어 첨부 감사보고서의 주석 절을 함께 자른 접수번호 (files_of 참조).
+    """
     for s in strategies:
         if s not in STRATEGIES:
             raise ValueError(f"모르는 전략: {s}")
-    stats = {"documents": len(rcept_nos), "files": 0, "chunks": {s: 0 for s in strategies}, "no_sections": []}
+    stats = {"documents": len(rcept_nos), "files": 0, "chunks": {s: 0 for s in strategies}, "no_sections": [], "note_fallback": []}
     con.begin()
     try:
         for rcept_no in rcept_nos:
@@ -74,9 +110,11 @@ def build_chunks(con: duckdb.DuckDBPyConnection, rcept_nos: list[str], strategie
                 continue
             for strategy in strategies:
                 con.execute("DELETE FROM chunk WHERE strategy = ? AND rcept_no = ?", [strategy, rcept_no])
-            for file_name in files:
+            if any(notes_only for _, notes_only in files):
+                stats["note_fallback"].append(rcept_no)
+            for file_name, notes_only in files:
                 meta = doc_meta(con, rcept_no, file_name)
-                sections = load_sections(con, rcept_no, file_name)
+                sections = load_sections(con, rcept_no, file_name, notes_only)
                 stats["files"] += 1
                 for strategy in strategies:
                     chunks = chunk_sections(meta, sections, strategy, max_chars)
@@ -159,14 +197,12 @@ def print_stats(con: duckdb.DuckDBPyConnection) -> None:
         for b, n in hist:
             print(f"  {b:>5}~{b + 199:<5} {n:>7,} {'#' * max(1, round(40 * n / top))}")
 
-NOTE_GAP_THRESHOLD = 1000  # 본문 주석 글자가 이보다 적으면 "본문에 주석이 없다"로 본다 (케이비캐피탈 2025.12는 0자)
-
-
 def note_gap(con: duckdb.DuckDBPyConnection, threshold: int = NOTE_GAP_THRESHOLD) -> list[dict]:
     """보고서별로 본문 파일의 주석(is_note) 글자 수와, 첨부 파일 안 "주석" 절(제목이 주석으로 시작하는 절과 그 아래)의 글자 수를 센다.
 
     조각은 본문만 자르므로(--attachments 기본 꺼짐) 본문 주석이 비어 있으면 그 보고서의 주석 질문은 답할 근거가 없다.
-    첨부의 "주석" 절은 is_note가 아니라(파서는 경로의 "재무제표 주석"만 본다) 제목으로 어림한다 — 진단용이라 이 어림으로 충분하다.
+    첨부의 "주석" 절은 is_note 대신 제목으로 어림한다 — 파서의 판정(NOTE_PATH_RE "재무제표 > 주석")과 독립적인 교차 확인이 되고,
+    파서를 고치기 전에 파싱한 행에서도 같은 답이 나온다. 진단용이라 이 어림으로 충분하다.
     돌려주는 값은 본문 주석이 threshold자 미만인 보고서만, 접수번호 순. 각 줄: rcept_no, corp_name, report_nm, main_note_chars,
     attachments = [{file_name, doc_kind_name, note_chars, note_sections, note_titles(최상위 "주석" 절 제목들)}].
     """
@@ -261,6 +297,9 @@ def main(argv=None) -> int:
             print(f"대상 보고서 {len(rcept_nos)}개, 전략 {strategies}, 한도 {args.max_chars}자")
             stats = build_chunks(con, rcept_nos, strategies, args.attachments, args.max_chars)
         print(stats)
+        if stats["note_fallback"]:
+            print(f"본문 주석이 없어 첨부 감사보고서의 주석 절을 함께 자른 보고서 {len(stats['note_fallback'])}개: "
+                  + ", ".join(stats["note_fallback"][:5]))
         if stats["no_sections"]:
             print(f"파싱된 섹션이 없는 접수번호 {len(stats['no_sections'])}개 (먼저 python -m src.loaders.documents parse): "
                   + ", ".join(stats["no_sections"][:5]))
