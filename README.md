@@ -117,7 +117,8 @@ DART 공시를 자동으로 모아 **기업·주주·임원 관계를 지식그�
 | Phase 2 관계 데이터 | 최대주주·임원·타법인 출자 현황 테이블 (이중 시간축, 사람 식별) | 완료 (2021~2026년 보고서 618개, 임원 15,546행, 사람 1,693명) |
 | Phase 3 공시 RAG | 공시 원문 → 섹션·조각(1,000자, 꼬리표) → KURE-v3 임베딩 → Neo4j 벡터+전문검색(RRF) → LLM 답 + 근거 링크. 변화 리포트, FastAPI | 완료 (2026-11-25. 보고서 193개, 조각 269,066개. 계획: [docs/plans/phase3.md](docs/plans/phase3.md)) |
 | Phase 4 지식그래프 | DuckDB 관계 → Neo4j `Corp`·`Person`·`OWNS`·`HOLDS_POSITION`(시간 속성) → 라우터 + 고정 Cypher 템플릿 8개 → 관계표를 검색 결과와 RRF로 합쳐 LLM에 | 완료 (2026-11-26. [0011](docs/decisions/0011-graph-schema-and-graphrag.md)) |
-| 다음 | 평가에서 나온 개선 후보(0010·0011), 매일 운영, 화면(Vite + React → Vercel, 0013. 질문 페이지는 11-27) | 예정 |
+| 화면·배포 | Vite + React 네 페이지(질문·변화 리포트·회사·질문 이력) → Vercel. API는 노트북 uvicorn + Cloudflare 터널 ([0013](docs/decisions/0013-ui-and-deploy.md)) | 완료 (2026-11-27. 포트폴리오용 공개 배포 경험이 목적. 노트북 반납 뒤에는 화면만 남고 API는 끊김) |
+| 마무리 | 대상 확대(다른 금융지주)·기사 대조는 **하지 않음** — 4대 지주 59곳에서 끝. 이유와 비용 계산은 [0016](docs/decisions/0016-scope-expansion-and-news.md) | 결정 (2026-12-07) |
 
 ## 결과 (2026-11-26 기준)
 
@@ -447,7 +448,7 @@ python -m src.loaders.documents parse        # (Phase 3) 저장된 원문 ZIP에
       출력에 나오는 `https://….trycloudflare.com`이 API 주소입니다. `curl https://….trycloudflare.com/health`로 확인. **켤 때마다 주소가 바뀌므로** 시연 기간에는 끄지 않습니다. 바뀌면 3단계의 `VITE_API_URL`을 고쳐 다시 배포합니다
    3. Vercel에서 이 GitHub 저장소를 가져오고 **Root Directory = `web`** (Framework는 Vite로 자동 인식, `web/vercel.json`이 모든 경로를 `index.html`로 보내 `/corps/…` 같은 주소를 새로 고쳐도 열립니다). 환경변수 `VITE_API_URL` = 2단계의 터널 주소(끝에 `/` 없이). 빌드 때 박히므로 바꾸면 다시 배포(Deployments → Redeploy)
    4. 배포가 끝나 받은 `https://….vercel.app`을 노트북 `.env`의 `API_CORS_ORIGINS`에 적고 uvicorn 재시작 — 안 적으면 브라우저가 응답을 막습니다. 화면을 열어 머리띠에 "서버에 닿지 못함"이 없고, 질문 상자에 "OpenAI 키" 칸이 보이면 됩니다
-   5. 끝낼 때: `cloudflared`를 Ctrl+C로 끄고 `.env`의 `OPENAI_API_KEY`를 다시 채웁니다. Vercel 화면은 남아 있지만 "서버에 닿지 못함"만 보입니다
+   5. 끝낼 때: `cloudflared`를 Ctrl+C로 끄고 `.env`의 `OPENAI_API_KEY`를 다시 채웁니다. Vercel 화면은 남아 있지만 "서버에 닿지 못함"만 보입니다. 이 배포는 포트폴리오에 "공개 배포를 해 봤다"고 적기 위한 것이라(0013), 노트북을 반납한 뒤 상시 서버로 옮기지 않습니다(2026-12-07 결정)
 
    | 경로 | 내용 |
    |---|---|
