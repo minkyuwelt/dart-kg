@@ -113,32 +113,53 @@ def reuse_embeddings(con: duckdb.DuckDBPyConnection, model_name: str, strategy: 
 
     조각 순번이 밀려 chunk_id만 바뀐 경우(파서·청커 수정 뒤 전체 재청킹)에 글이 같은 조각을 다시 계산하지 않기 위한 것.
     옛 chunk_id의 행은 여기서 지우지 않는다(복사 원본이므로) → 끝난 뒤 prune_embeddings.
+
+    보고서 하나씩 처리한다 (2026-12-07). 처음에는 모델의 모든 벡터(31만 개 × 1,024 float ≈ 수 GB)를 임시 표로 한 번에 떠서
+    WSL 메모리가 바닥나 연결이 끊겼다. 조각 글 끝에 회사명·보고서·경로 꼬리표가 붙으므로 같은 해시는 같은 보고서 안에만 있고,
+    보고서 하나의 벡터는 수천 개라 임시 표가 작다.
     """
-    con.begin()
-    try:
-        # 0) 복사 원본을 먼저 떠 둔다 (해시 → 벡터). 1)에서 지우는 행이 다른 조각의 원본일 수 있다 (순번이 한 칸씩 밀리면 늘 그렇다)
-        con.execute("CREATE OR REPLACE TEMP TABLE _reuse_src AS "
-                    "SELECT text_hash, first(dim) AS dim, first(vector) AS vector FROM chunk_embedding WHERE model_name = ? GROUP BY text_hash",
-                    [model_name])
-        # 1) 해시가 바뀐 내 행은 지운다 (복사 원본이 있는 것만 — 없는 것은 embed_chunks가 다시 계산하며 지운다)
-        con.execute(
-            """DELETE FROM chunk_embedding mine WHERE mine.model_name = ? AND EXISTS (
-                   SELECT 1 FROM chunk c JOIN _reuse_src s USING (text_hash)
-                   WHERE c.chunk_id = mine.chunk_id AND c.strategy = ? AND c.text_hash <> mine.text_hash)""",
-            [model_name, strategy])
-        # 2) 벡터가 없는 조각에 같은 해시의 벡터를 복사
-        n = con.execute(
-            """INSERT INTO chunk_embedding
-               SELECT c.chunk_id, ?, c.text_hash, s.dim, s.vector, now()
-               FROM chunk c JOIN _reuse_src s USING (text_hash)
-               WHERE c.strategy = ? AND NOT EXISTS (SELECT 1 FROM chunk_embedding e WHERE e.chunk_id = c.chunk_id AND e.model_name = ?)""",
-            [model_name, strategy, model_name]).fetchone()[0]
-        con.execute("DROP TABLE _reuse_src")
-        con.commit()
-    except Exception:
-        con.rollback()
-        raise
-    return int(n or 0)
+    need_sql = """
+        SELECT c.chunk_id, c.text_hash FROM chunk c
+        LEFT JOIN chunk_embedding e ON e.chunk_id = c.chunk_id AND e.model_name = ?
+        WHERE c.strategy = ? AND c.rcept_no = ? AND (e.chunk_id IS NULL OR e.text_hash <> c.text_hash)"""
+    rcept_nos = [r[0] for r in con.execute(
+        """SELECT DISTINCT c.rcept_no FROM chunk c
+           LEFT JOIN chunk_embedding e ON e.chunk_id = c.chunk_id AND e.model_name = ?
+           WHERE c.strategy = ? AND (e.chunk_id IS NULL OR e.text_hash <> c.text_hash) ORDER BY 1""",
+        [model_name, strategy]).fetchall()]
+    total = 0
+    for rcept_no in rcept_nos:
+        prefix = f"{strategy}:{rcept_no}:%"
+        con.begin()
+        try:
+            # 0) 이 보고서의 복사 원본을 먼저 떠 둔다 (해시 → 벡터, 필요한 해시만). 1)에서 지우는 행이 다른 조각의 원본일 수 있다
+            #    (순번이 한 칸씩 밀리면 늘 그렇다). 옛 순번의 행(chunk 표에는 없음)도 원본이 되므로 chunk_id 접두어로 고른다
+            con.execute(f"""CREATE OR REPLACE TEMP TABLE _reuse_src AS
+                            SELECT e.text_hash, first(e.dim) AS dim, first(e.vector) AS vector FROM chunk_embedding e
+                            WHERE e.model_name = ? AND e.chunk_id LIKE ? AND e.text_hash IN (SELECT text_hash FROM ({need_sql}))
+                            GROUP BY e.text_hash""",
+                        [model_name, prefix, model_name, strategy, rcept_no])
+            # 1) 해시가 바뀐 내 행은 지운다 (복사 원본이 있는 것만 — 없는 것은 embed_chunks가 다시 계산하며 지운다)
+            con.execute(
+                """DELETE FROM chunk_embedding mine WHERE mine.model_name = ? AND mine.chunk_id LIKE ? AND EXISTS (
+                       SELECT 1 FROM chunk c JOIN _reuse_src s USING (text_hash)
+                       WHERE c.chunk_id = mine.chunk_id AND c.strategy = ? AND c.text_hash <> mine.text_hash)""",
+                [model_name, prefix, strategy])
+            # 2) 벡터가 없는 조각에 같은 해시의 벡터를 복사
+            n = con.execute(
+                """INSERT INTO chunk_embedding
+                   SELECT c.chunk_id, ?, c.text_hash, s.dim, s.vector, now()
+                   FROM chunk c JOIN _reuse_src s USING (text_hash)
+                   WHERE c.strategy = ? AND c.rcept_no = ?
+                     AND NOT EXISTS (SELECT 1 FROM chunk_embedding e WHERE e.chunk_id = c.chunk_id AND e.model_name = ?)""",
+                [model_name, strategy, rcept_no, model_name]).fetchone()[0]
+            con.execute("DROP TABLE _reuse_src")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        total += int(n or 0)
+    return total
 
 
 def prune_embeddings(con: duckdb.DuckDBPyConnection, model_name: str | None = None) -> int:
