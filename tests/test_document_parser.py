@@ -82,6 +82,11 @@ ATTACH_XML = """<?xml version="1.0" encoding="utf-8"?>
 <BODY>
 <COVER><COVER-TITLE ATOC="Y" ATOCID="1">감 사 보 고 서</COVER-TITLE></COVER>
 <SECTION-1><TITLE ATOC="Y" ATOCID="2">독립된 감사인의 감사보고서</TITLE><P>감사 의견.</P></SECTION-1>
+<SECTION-1><TITLE ATOC="Y" ATOCID="3">(첨부)연 결 재 무 제 표</TITLE><P>연결재무상태표.</P>
+<SECTION-2><TITLE ATOC="Y" ATOCID="4">주석</TITLE><P>제 1 기</P>
+<SECTION-3><TITLE ATOC="Y" ATOCID="5">·1. 일반사항</TITLE><P>지배회사는 여신전문금융업을 영위합니다.</P></SECTION-3>
+</SECTION-2></SECTION-1>
+<SECTION-1><TITLE ATOC="Y" ATOCID="6">외부감사 실시내용</TITLE><P>감사시간.</P></SECTION-1>
 </BODY>
 </DOCUMENT>
 """
@@ -149,7 +154,19 @@ class ParseDocumentXmlTest(unittest.TestCase):
     def test_attachment_kind(self):
         att = parse_document_xml("20260313001191_00761.xml", ATTACH_XML.encode("utf-8"))
         self.assertEqual((att.doc_kind, att.doc_kind_name), ("00761", "연결감사보고서"))
-        self.assertEqual([s.title for s in att.sections], ["감 사 보 고 서", "독립된 감사인의 감사보고서"])
+        self.assertEqual([s.title for s in att.sections], ["감 사 보 고 서", "독립된 감사인의 감사보고서", "(첨부)연 결 재 무 제 표", "주석",
+                                                           "·1. 일반사항", "외부감사 실시내용"])
+
+    def test_attachment_note_under_spaced_financial_statements_is_note(self):
+        # 케이비캐피탈 2025.12처럼 주석이 첨부 감사보고서에만 있는 보고서: "(첨부)연 결 재 무 제 표 > 주석 > ·1. …"을 주석으로 본다 (2026-12-07)
+        att = parse_document_xml("20260313001068_00761.xml", ATTACH_XML.encode("utf-8"))
+        by_title = {s.title: s for s in att.sections}
+        self.assertEqual(by_title["·1. 일반사항"].path, "(첨부)연 결 재 무 제 표 > 주석 > ·1. 일반사항")
+        self.assertTrue(by_title["주석"].is_note)
+        self.assertTrue(by_title["·1. 일반사항"].is_note)
+        self.assertFalse(by_title["(첨부)연 결 재 무 제 표"].is_note)       # 재무제표 본표는 주석이 아니다
+        self.assertFalse(by_title["독립된 감사인의 감사보고서"].is_note)
+        self.assertFalse(by_title["외부감사 실시내용"].is_note)
 
     def test_te_directly_under_tr_is_a_cell(self):
         # 주석 표: TD 없이 TR 바로 아래 TE. 3차까지 이 행들이 모두 빠졌다 (raw 81245번째 줄)
@@ -311,16 +328,16 @@ class RebuildSectionsTest(TempDuckDBTestCase):
         self.assertEqual(list(reasons), ["mismatched tag"])
         self.assertEqual([(r, f, line) for r, f, line, _ in reasons["mismatched tag"]], [("20250314000001", "20250314000001_00001.xml", 1)])
         self.assertEqual(first, second)
-        self.assertEqual((first["documents"], first["files"], first["files_failed"], first["sections"], first["tables"]), (2, 4, 0, 9 + 2 + 2 + 1, 1))
+        self.assertEqual((first["documents"], first["files"], first["files_failed"], first["sections"], first["tables"]), (2, 4, 0, 9 + 6 + 6 + 1, 1))  # ATTACH_XML은 절 6개 (주석 2개 포함)
         self.assertEqual(first["by_parser"], {"etree": 3, "lxml": 1})
-        self.assertEqual(n_sections, 14)
+        self.assertEqual(n_sections, 22)
         self.assertEqual(parse_rows, [
-            ("20250314000001", "20250314000001.xml", True, "연결감사보고서", 2, 0, "etree"),
+            ("20250314000001", "20250314000001.xml", True, "연결감사보고서", 6, 0, "etree"),
             ("20250314000001", "20250314000001_00001.xml", True, None, 1, 0, "lxml"),  # 닫히지 않은 태그 → lxml 복구
             ("20260313001191", "20260313001191.xml", True, "사업보고서", 9, 1, "etree"),
-            ("20260313001191", "20260313001191_00761.xml", True, "연결감사보고서", 2, 0, "etree"),
+            ("20260313001191", "20260313001191_00761.xml", True, "연결감사보고서", 6, 0, "etree"),
         ])
-        self.assertEqual(note_count, 3)
+        self.assertEqual(note_count, 3 + 2 + 2)  # 본문 3 + ATTACH_XML 두 번("주석"과 "·1. 일반사항")
         self.assertIn('"header_rows": 2', tables)
         self.assertEqual((partial["documents"], partial["by_parser"]), (1, {"etree": 1, "lxml": 1}))
 
