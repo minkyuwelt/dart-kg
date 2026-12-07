@@ -9,7 +9,7 @@ from unittest import mock
 
 from src.rag.retrievers import make_retriever
 from src.rag.retrievers.neo4j import rrf_fuse
-from src.graph.load_chunks import CHUNK_MERGE, DOCUMENT_MERGE, build, chunk_rows, document_rows, pending_count, schema_statements
+from src.graph.load_chunks import CHUNK_DELETE_GONE, CHUNK_MERGE, DOCUMENT_MERGE, build, chunk_rows, document_rows, pending_count, schema_statements
 from src.loaders.chunks import build_chunks
 from src.loaders.duckdb_store import connect, upsert_disclosures
 from src.rag.embedding import embed_chunks
@@ -97,6 +97,20 @@ class LoadChunksTest(TempDuckDBTestCase):
         chunk_calls = [(q, p) for q, p in drv2.calls if q == CHUNK_MERGE.strip()]
         self.assertEqual([len(p["rows"]) for _, p in chunk_calls], [1, 1])
         self.assertEqual(chunk_calls[0][1]["rows"][0]["rcept_no"], WOORI)
+        self.assertEqual(out["deleted"], 0)
+        self.assertNotIn(CHUNK_DELETE_GONE.strip(), [q for q, _ in drv2.calls])          # 전체 build는 지우지 않는다
+
+    def test_build_for_rcept_deletes_chunks_gone_from_duckdb(self):
+        # 보고서를 다시 잘라 조각이 줄면(첨부 주석을 더 이상 빌리지 않는 경우) MERGE만으로는 Neo4j에 옛 조각이 남는다 → --rcept build가 먼저 지운다
+        with mock.patch.dict("src.rag.embedding.MODELS", {"fake": mock.Mock(dim=64)}):
+            drv = FakeDriver()
+            out = build(self.con, drv, model="fake", strategy="section_path", rcept_nos=[WOORI], batch=10, log=lambda *_: None)
+        deletes = [(q, p) for q, p in drv.calls if q == CHUNK_DELETE_GONE.strip()]
+        self.assertEqual(len(deletes), 1)
+        self.assertEqual(deletes[0][1]["rcept_no"], WOORI)
+        self.assertEqual(sorted(deletes[0][1]["keep"]), [f"section_path:{WOORI}:{WOORI}.xml:0", f"section_path:{WOORI}:{WOORI}.xml:1"])
+        self.assertEqual((out["documents"], out["chunks"], out["deleted"]), (1, 2, 0))      # 가짜 드라이버는 지운 수를 안 돌려준다 → 0
+        self.assertLess([q for q, _ in drv.calls].index(CHUNK_DELETE_GONE.strip()), [q for q, _ in drv.calls].index(DOCUMENT_MERGE.strip()))
 
     def test_neo4j_retrievers_build_queries_and_hits(self):
         records = [{"rcept_no": WOORI, "file_name": WOORI + ".xml", "section_id": 2, "path": "III. 재무 > 6. 배당에 관한 사항", "score": 0.9, "text": "배당 글"}]

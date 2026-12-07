@@ -5,6 +5,8 @@
 예외 하나(2026-12-07): 본문에 재무제표 주석이 없는 보고서(주석을 첨부 감사보고서에만 실은 경우, 케이비캐피탈 2025.12)는
 --attachments 없이도 첨부 감사보고서·연결감사보고서의 주석(is_note) 절만 함께 자른다. 보고서마다 build_chunks 안에서 자동으로 정하므로
 Dagster chunks 자산도 같은 규칙을 탄다. 다른 첨부 절(감사의견 등)은 본문과 겹치므로 자르지 않는다.
+"본문에 주석이 없다"는 접수번호 하나가 아니라 보고서 묶음(같은 회사의 원본 + [기재정정] 같은 정정본, report_family) 단위로 본다 — 원본은 첨부에만,
+정정본은 본문에 주석을 실은 경우(케이비캐피탈: 원본 3/13은 0자, 정정 3/31은 본문에 있음) 검색기는 최신 판을 앞세우므로 첨부를 빌릴 필요가 없다.
 평가 세트 근거 보고서만 자르려면 --from-eval (eval/questions.jsonl의 evidence_rcept_no 모음, 2026-11-24 사용자 결정).
 
 CLI (저장소 루트에서, API 호출 없음):
@@ -49,19 +51,52 @@ def doc_meta(con: duckdb.DuckDBPyConnection, rcept_no: str, file_name: str) -> D
 
 NOTE_GAP_THRESHOLD = 1000  # 본문 주석 글자가 이보다 적으면 "본문에 주석이 없다"로 본다 (케이비캐피탈 2025.12는 0자)
 NOTE_FALLBACK_KINDS = ("감사보고서", "연결감사보고서")  # 본문 주석이 없을 때 주석을 빌려오는 첨부의 doc_kind_name
+REPORT_TAG_RE = r"^(\[[^\]]*\]\s*)*"  # 보고서명 앞의 '[기재정정]'·'[첨부정정]' 꼬리표 (DuckDB regexp_replace용)
+
+
+def report_family(con: duckdb.DuckDBPyConnection, rcept_no: str) -> list[str]:
+    """같은 보고서의 모든 판(원본 + 정정본) 접수번호, 오름차순. disclosure에서 같은 corp_code이고 report_nm이 앞의 [꼬리표]만 빼고 같은 것.
+
+    '사업보고서 (2025.12)'와 '[기재정정]사업보고서 (2025.12)'가 한 묶음. 접수번호가 disclosure에 없으면 자기 자신만.
+    """
+    rows = con.execute(
+        """SELECT d2.rcept_no FROM disclosure d1 JOIN disclosure d2
+             ON d2.corp_code = d1.corp_code AND regexp_replace(d2.report_nm, ?, '') = regexp_replace(d1.report_nm, ?, '')
+           WHERE d1.rcept_no = ? ORDER BY d2.rcept_no""",
+        [REPORT_TAG_RE, REPORT_TAG_RE, rcept_no],
+    ).fetchall()
+    return [r[0] for r in rows] or [rcept_no]
+
+
+def main_note_chars(con: duckdb.DuckDBPyConnection, rcept_nos: list[str]) -> dict[str, int]:
+    """접수번호별 본문 파일({rcept_no}.xml)의 주석(is_note) 글자 수. 파싱되지 않은 접수번호는 빠진다."""
+    rows = con.execute(
+        """SELECT rcept_no, coalesce(sum(CASE WHEN is_note THEN char_count ELSE 0 END), 0) FROM document_section
+           WHERE file_name = rcept_no || '.xml' AND rcept_no IN (SELECT unnest(?::VARCHAR[])) GROUP BY rcept_no""",
+        [rcept_nos],
+    ).fetchall()
+    return {r[0]: int(r[1]) for r in rows}
+
+
+def note_sibling(con: duckdb.DuckDBPyConnection, rcept_no: str, threshold: int = NOTE_GAP_THRESHOLD) -> str | None:
+    """이 보고서의 본문 주석이 threshold 미만인데 같은 묶음의 다른 판 본문에는 주석이 있으면 그 판의 접수번호(가장 최신). 아니면 None."""
+    chars = main_note_chars(con, report_family(con, rcept_no))
+    if chars.get(rcept_no, 0) >= threshold:
+        return None
+    with_note = [r for r, n in chars.items() if r != rcept_no and n >= threshold]
+    return max(with_note) if with_note else None
 
 
 def note_fallback_files(con: duckdb.DuckDBPyConnection, rcept_no: str, threshold: int = NOTE_GAP_THRESHOLD) -> list[str]:
-    """본문 파일의 주석(is_note) 글자가 threshold 미만이면, 주석 절이 있는 첨부 감사보고서·연결감사보고서 파일 이름을 돌려준다.
+    """보고서 묶음(원본+정정본) 어느 판의 본문에도 주석(is_note) 글자가 threshold 이상 없으면, 이 접수번호의 첨부 감사보고서·연결감사보고서 중
+    주석 절이 있는 파일 이름을 돌려준다.
 
-    본문에 주석이 있으면 빈 목록 — 첨부 감사보고서의 주석은 본문 주석과 같은 내용이라 둘 다 자르면 조각이 두 배로 겹친다.
+    본문에 주석이 있으면 빈 목록 — 첨부 감사보고서의 주석은 본문 주석과 같은 내용이라 둘 다 자르면 조각이 두 배로 겹친다. 다른 판의 본문에 있을 때도
+    빈 목록 — 검색기는 최신 판을 앞세우고(0010 12차) 같은 회사·같은 내용이라, 원본에 첨부를 빌려 넣으면 겹침만 생긴다(note_sibling).
     첨부 쪽 is_note는 파서가 경로 "재무제표 > 주석"으로 판정한다 (document_parser.NOTE_PATH_RE). 주석이 첨부에도 없으면 빈 목록.
     """
-    main_chars = con.execute(
-        "SELECT coalesce(sum(CASE WHEN is_note THEN char_count ELSE 0 END), 0) FROM document_section WHERE rcept_no = ? AND file_name = ?",
-        [rcept_no, f"{rcept_no}.xml"],
-    ).fetchone()[0]
-    if main_chars >= threshold:
+    chars = main_note_chars(con, report_family(con, rcept_no))
+    if max(chars.values(), default=0) >= threshold:
         return []
     rows = con.execute(
         """SELECT DISTINCT file_name FROM document_section
@@ -94,13 +129,15 @@ def build_chunks(con: duckdb.DuckDBPyConnection, rcept_nos: list[str], strategie
                  max_chars: int = MAX_CHARS) -> dict:
     """접수번호들을 전략별로 잘라 chunk 테이블에 넣는다.
 
-    돌려주는 값: {"documents", "files", "chunks": {전략: 수}, "no_sections": [...], "note_fallback": [...]}.
-    note_fallback은 본문 주석이 없어 첨부 감사보고서의 주석 절을 함께 자른 접수번호 (files_of 참조).
+    돌려주는 값: {"documents", "files", "chunks": {전략: 수}, "no_sections": [...], "note_fallback": [...], "note_in_sibling": {접수번호: 주석 있는 판}}.
+    note_fallback은 본문 주석이 없어 첨부 감사보고서의 주석 절을 함께 자른 접수번호 (files_of 참조). note_in_sibling은 본문 주석은 없지만 같은 보고서의
+    다른 판 본문에 있어 첨부를 빌리지 않은 접수번호와 그 판 (note_sibling 참조).
     """
     for s in strategies:
         if s not in STRATEGIES:
             raise ValueError(f"모르는 전략: {s}")
-    stats = {"documents": len(rcept_nos), "files": 0, "chunks": {s: 0 for s in strategies}, "no_sections": [], "note_fallback": []}
+    stats = {"documents": len(rcept_nos), "files": 0, "chunks": {s: 0 for s in strategies}, "no_sections": [], "note_fallback": [],
+             "note_in_sibling": {}}
     con.begin()
     try:
         for rcept_no in rcept_nos:
@@ -112,6 +149,8 @@ def build_chunks(con: duckdb.DuckDBPyConnection, rcept_nos: list[str], strategie
                 con.execute("DELETE FROM chunk WHERE strategy = ? AND rcept_no = ?", [strategy, rcept_no])
             if any(notes_only for _, notes_only in files):
                 stats["note_fallback"].append(rcept_no)
+            elif not attachments and (sibling := note_sibling(con, rcept_no)):
+                stats["note_in_sibling"][rcept_no] = sibling
             for file_name, notes_only in files:
                 meta = doc_meta(con, rcept_no, file_name)
                 sections = load_sections(con, rcept_no, file_name, notes_only)
@@ -204,7 +243,9 @@ def note_gap(con: duckdb.DuckDBPyConnection, threshold: int = NOTE_GAP_THRESHOLD
     첨부의 "주석" 절은 is_note 대신 제목으로 어림한다 — 파서의 판정(NOTE_PATH_RE "재무제표 > 주석")과 독립적인 교차 확인이 되고,
     파서를 고치기 전에 파싱한 행에서도 같은 답이 나온다. 진단용이라 이 어림으로 충분하다.
     돌려주는 값은 본문 주석이 threshold자 미만인 보고서만, 접수번호 순. 각 줄: rcept_no, corp_name, report_nm, main_note_chars,
-    attachments = [{file_name, doc_kind_name, note_chars, note_sections, note_titles(최상위 "주석" 절 제목들)}].
+    attachments = [{file_name, doc_kind_name, note_chars, note_sections, note_titles(최상위 "주석" 절 제목들)}],
+    other_versions = [{rcept_no, main_note_chars}](같은 보고서의 파싱된 다른 판, report_family), note_in_sibling(그중 본문 주석이 threshold 이상인 판이 있으면 그 접수번호).
+    note_in_sibling이 있는 보고서는 build_chunks가 첨부를 빌리지 않는다 — "주석 없음"은 접수번호가 아니라 보고서 묶음 단위의 판정이다.
     """
     rows = con.execute(
         """WITH main AS (
@@ -229,6 +270,11 @@ def note_gap(con: duckdb.DuckDBPyConnection, threshold: int = NOTE_GAP_THRESHOLD
         if file_name:
             rec["attachments"].append({"file_name": file_name, "doc_kind_name": kind_name, "note_chars": int(a_chars or 0),
                                        "note_sections": int(a_secs or 0), "note_titles": list(a_titles or [])})
+    for rec in out.values():
+        others = main_note_chars(con, [r for r in report_family(con, rec["rcept_no"]) if r != rec["rcept_no"]])
+        rec["other_versions"] = [{"rcept_no": r, "main_note_chars": n} for r, n in sorted(others.items())]
+        with_note = [r for r, n in others.items() if n >= threshold]
+        rec["note_in_sibling"] = max(with_note) if with_note else None
     return list(out.values())
 
 
@@ -239,10 +285,17 @@ def print_note_gap(con: duckdb.DuckDBPyConnection, threshold: int) -> None:
     if not recs:
         return
     with_att = [r for r in recs if any(a["note_chars"] > 0 for a in r["attachments"])]
+    sibling = [r for r in recs if r["note_in_sibling"]]
     print(f"  그중 첨부에 '주석' 절이 있는 보고서 {len(with_att)}개, 첨부에도 없는 보고서 {len(recs) - len(with_att)}개")
-    print(f"  첨부 '주석' 절 글자 합계 {sum(a['note_chars'] for r in with_att for a in r['attachments']):,}자 (새로 자르면 임베딩이 드는 양)\n")
+    print(f"  같은 보고서의 다른 판 본문에 주석이 있는 보고서 {len(sibling)}개 (첨부를 빌리지 않음 — 검색기가 최신 판을 앞세운다)")
+    borrow = [r for r in with_att if not r["note_in_sibling"]]
+    print(f"  첨부 '주석' 절 글자 합계 {sum(a['note_chars'] for r in borrow for a in r['attachments']):,}자 "
+          f"(실제로 빌려 자르는 {len(borrow)}개 보고서, 임베딩이 드는 양)\n")
     for r in recs:
         print(f"{r['rcept_no']}  {r['corp_name'] or '?'}  {r['report_nm'] or '?'}  본문 주석 {r['main_note_chars']:,}자")
+        for v in r["other_versions"]:
+            mark = "주석" if v["rcept_no"] == r["note_in_sibling"] or v["main_note_chars"] >= threshold else "  - "
+            print(f"    [{mark}] 다른 판 {v['rcept_no']}  본문 주석 {v['main_note_chars']:,}자")
         if not r["attachments"]:
             print("    첨부 없음")
         for a in r["attachments"]:
@@ -300,6 +353,9 @@ def main(argv=None) -> int:
         if stats["note_fallback"]:
             print(f"본문 주석이 없어 첨부 감사보고서의 주석 절을 함께 자른 보고서 {len(stats['note_fallback'])}개: "
                   + ", ".join(stats["note_fallback"][:5]))
+        if stats["note_in_sibling"]:
+            print(f"본문 주석은 없지만 같은 보고서의 다른 판 본문에 있어 첨부를 빌리지 않은 보고서 {len(stats['note_in_sibling'])}개: "
+                  + ", ".join(f"{k}→{v}" for k, v in list(stats["note_in_sibling"].items())[:5]))
         if stats["no_sections"]:
             print(f"파싱된 섹션이 없는 접수번호 {len(stats['no_sections'])}개 (먼저 python -m src.loaders.documents parse): "
                   + ", ".join(stats["no_sections"][:5]))
