@@ -50,6 +50,19 @@ class NoteGapTest(unittest.TestCase):
         self.assertEqual(audit["note_titles"], ["주석"])
         self.assertEqual(by_file["A_00761.xml"]["note_chars"], 0)
 
+    def test_other_version_with_notes_is_reported(self):
+        # A의 정정본 C: 본문에 주석이 있다 → A 줄에 other_versions·note_in_sibling으로 나온다(A는 여전히 "본문 주석 없음"으로 세어진다). B는 다른 회사라 무관
+        self.con.execute("INSERT INTO disclosure (rcept_no, corp_code, corp_name, report_nm, rcept_dt, loaded_at) VALUES "
+                         "('C', '1', '케이비캐피탈', '[기재정정]사업보고서 (2025.12)', DATE '2026-03-31', now())")
+        recs = note_gap(self.con, threshold=1000)
+        self.assertEqual(recs[0]["other_versions"], [])            # C는 아직 파싱 전
+        self.assertIsNone(recs[0]["note_in_sibling"])
+        _section(self.con, "C", "C.xml", 1, 2, "5. 재무제표 주석", "III. 재무에 관한 사항 > 5. 재무제표 주석", True, 40000, "사업보고서")
+        recs = note_gap(self.con, threshold=1000)
+        self.assertEqual([r["rcept_no"] for r in recs], ["A"])
+        self.assertEqual(recs[0]["other_versions"], [{"rcept_no": "C", "main_note_chars": 40000}])
+        self.assertEqual(recs[0]["note_in_sibling"], "C")
+
     def test_threshold(self):
         # 기준을 낮추면 A도 빠진다 (0자 < 0은 거짓)
         self.assertEqual(note_gap(self.con, threshold=0), [])

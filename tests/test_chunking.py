@@ -6,6 +6,7 @@
 3) 전략: section은 섹션 울타리·표 따로, section_path는 embed_text에만 꼬리표, fixed는 섹션 무시 고정 길이
 4) DB: build_chunks 멱등(두 번 돌려도 수 같음), 본문 파일만/첨부 포함, --from-eval 접수번호, stats
 5) 본문 주석이 없는 보고서는 첨부 감사보고서의 주석(is_note) 절만 함께 자른다 (note_fallback). 본문에 주석이 있으면 첨부는 안 자른다
+   판정은 보고서 묶음(원본+정정본, report_family) 단위 — 정정본 본문에 주석이 있으면 원본도 첨부를 빌리지 않는다 (note_in_sibling)
 5) 검색: chunk:<전략> 검색기가 평가 지표에 그대로 들어간다
 """
 
@@ -16,7 +17,7 @@ from pathlib import Path
 from eval.metrics import hit_at_k
 from src.rag.retrievers import make_retriever
 from src.loaders.chunking import DocMeta, SectionData, chunk_sections, pack, split_long, table_header_names, table_to_lines
-from src.loaders.chunks import build_chunks, chunk_stats, eval_rcept_nos, files_of, note_fallback_files, parsed_rcept_nos
+from src.loaders.chunks import build_chunks, chunk_stats, eval_rcept_nos, files_of, note_fallback_files, note_sibling, parsed_rcept_nos, report_family
 from src.loaders.duckdb_store import connect, upsert_disclosures
 from tests.helpers import TempDuckDBTestCase
 
@@ -198,6 +199,38 @@ class BuildChunksTest(TempDuckDBTestCase):
         again = build_chunks(self.con, [kb], ["section_path"])                            # 멱등
         self.assertEqual(again["chunks"]["section_path"], 3)
         self.assertEqual(self.con.execute("SELECT count(*) FROM chunk WHERE rcept_no = ?", [kb]).fetchone()[0], 3)
+
+    def test_sibling_version_with_notes_stops_borrowing(self):
+        # 케이비캐피탈 실제 모양(0010 12차): 원본 3/13(1068)은 본문 주석 0자·첨부에만, 3/31 [기재정정](4951)은 본문에 주석.
+        # 검색기가 최신 판을 앞세우므로 원본에 첨부를 빌려 넣으면 겹침만 생긴다 → 묶음 안 어느 판 본문에라도 주석이 있으면 빌리지 않는다
+        kb, fix = "20260313001068", "20260331004951"
+        other = "20260313009999"  # 다른 회사의 같은 이름 보고서 — 묶음에 들어가면 안 된다
+        upsert_disclosures(self.con, [
+            {"rcept_no": kb, "corp_code": "00111111", "corp_name": "케이비캐피탈", "stock_code": "", "corp_cls": "N",
+             "report_nm": "사업보고서 (2025.12)", "flr_nm": "케이비캐피탈", "rcept_dt": "20260313", "rm": ""},
+            {"rcept_no": fix, "corp_code": "00111111", "corp_name": "케이비캐피탈", "stock_code": "", "corp_cls": "N",
+             "report_nm": "[기재정정]사업보고서 (2025.12)", "flr_nm": "케이비캐피탈", "rcept_dt": "20260331", "rm": "정"},
+            {"rcept_no": other, "corp_code": "00222222", "corp_name": "다른회사", "stock_code": "", "corp_cls": "N",
+             "report_nm": "사업보고서 (2025.12)", "flr_nm": "다른회사", "rcept_dt": "20260313", "rm": ""}])
+        self._insert(kb + ".xml", 1, "I. 회사의 개요", "케이비캐피탈은 여신전문금융회사입니다.", [], rcept_no=kb)
+        self._insert_attachment_notes(kb, kb + "_00761.xml")
+        self._insert(other + ".xml", 3, "III. 재무에 관한 사항 > 3. 연결재무제표 주석 > 1. 일반사항", "다른 회사 주석. " * 300, [], is_note=True, rcept_no=other)
+        self.assertEqual(report_family(self.con, kb), [kb, fix])
+        self.assertEqual(report_family(self.con, "20990101000001"), ["20990101000001"])     # disclosure에 없으면 자기 자신만
+        # 정정본이 아직 파싱되지 않았으면(본문 주석을 모름) 원본은 종전대로 첨부를 빌린다
+        self.assertEqual(note_fallback_files(self.con, kb), [kb + "_00761.xml"])
+        self.assertIsNone(note_sibling(self.con, kb))
+        # 정정본 본문에 주석이 들어오면 원본은 빌리지 않는다
+        self._insert(fix + ".xml", 3, "III. 재무에 관한 사항 > 5. 재무제표 주석 > 1. 일반사항", "주석 글. " * 300, [], is_note=True, rcept_no=fix)
+        self.assertEqual(note_fallback_files(self.con, kb), [])
+        self.assertEqual(note_sibling(self.con, kb), fix)
+        self.assertIsNone(note_sibling(self.con, fix))                                      # 자기 본문에 있으면 None
+        self.assertEqual(files_of(self.con, kb, attachments=False), [(kb + ".xml", False)])
+        stats = build_chunks(self.con, [kb, fix], ["section_path"])
+        self.assertEqual((stats["files"], stats["note_fallback"], stats["note_in_sibling"]), (2, [], {kb: fix}))
+        self.assertEqual(self.con.execute("SELECT count(*) FROM chunk WHERE rcept_no = ?", [kb]).fetchone()[0], 1)  # 본문 조각만
+        # 정정본 본문 주석이 기준 미만이면 다시 빌린다 (threshold 인자)
+        self.assertEqual(note_fallback_files(self.con, kb, threshold=10_000), [kb + "_00761.xml"])
 
     def test_main_with_notes_does_not_borrow_attachment(self):
         # 본문에 주석이 충분히 있으면(1,000자 이상) 첨부 감사보고서의 주석은 본문과 겹치므로 자르지 않는다

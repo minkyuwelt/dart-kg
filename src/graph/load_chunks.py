@@ -14,6 +14,7 @@
     chunk_id 유일 제약 / rcept_no 유일 제약 / 벡터 인덱스 chunk_embedding(코사인) / 전문검색 인덱스 chunk_text(cjk, text_ft)
 
 멱등성: MERGE라 다시 돌려도 중복이 없다. 벡터가 아직 없는 조각(임베딩 진행 중)은 건너뛰고 수를 보고한다.
+build --rcept는 그 보고서에서 DuckDB에 더는 없는 조각 노드를 먼저 지운다 (다시 잘라 조각이 줄었을 때. 2026-12-07).
 
 CLI (노트북, Neo4j 컨테이너가 떠 있어야 함):
     python -m src.graph.load_chunks build                      # 전체 (모델 kure-v3, 전략 section_path)
@@ -175,14 +176,38 @@ def ensure_schema(driver, dim: int, database: str = "neo4j") -> None:
     for stmt in schema_statements(dim):
         driver.execute_query(stmt, database_=database)
 
+# 보고서를 다시 잘라 조각이 줄었을 때(예: 첨부 주석을 더 이상 빌리지 않게 된 보고서) DuckDB에서 사라진 chunk_id의 노드를 지운다.
+# MERGE는 없어진 조각을 모르므로, 보고서 단위로 "지금 DuckDB에 있는 chunk_id" 밖의 노드를 지운다
+CHUNK_DELETE_GONE = """
+MATCH (c:Chunk {rcept_no: $rcept_no}) WHERE NOT c.chunk_id IN $keep
+DETACH DELETE c
+RETURN count(*) AS n
+"""
+
+
+def delete_gone_chunks(con: duckdb.DuckDBPyConnection, driver, strategy: str, rcept_nos: list[str], database: str = "neo4j") -> int:
+    """rcept_nos 보고서에서 DuckDB chunk 표에 없는 Neo4j Chunk 노드를 지우고 그 수를 돌려준다 (build가 --rcept로 돌 때)."""
+    gone = 0
+    for rcept_no in rcept_nos:
+        keep = [r[0] for r in con.execute("SELECT chunk_id FROM chunk WHERE strategy = ? AND rcept_no = ?", [strategy, rcept_no]).fetchall()]
+        records = driver.execute_query(CHUNK_DELETE_GONE, rcept_no=rcept_no, keep=keep, database_=database).records
+        gone += int(records[0]["n"]) if records else 0
+    return gone
+
 
 def build(con: duckdb.DuckDBPyConnection, driver, model: str = DEFAULT_MODEL, strategy: str = DEFAULT_STRATEGY,
           rcept_nos: list[str] | None = None, batch: int = 1000, database: str = "neo4j", log=print) -> dict:
-    """DuckDB → Neo4j. 돌려주는 값: {"documents", "chunks", "skipped_no_embedding", "seconds"}."""
+    """DuckDB → Neo4j. 돌려주는 값: {"documents", "chunks", "skipped_no_embedding", "deleted", "seconds"}.
+
+    rcept_nos를 주면 그 보고서에서 DuckDB에 더는 없는 조각 노드를 먼저 지운다(deleted). 전체(None)는 지우지 않는다 — 통째로 맞추려면 reset 뒤 build.
+    """
     if model not in MODELS:
         raise ValueError(f"모르는 임베딩 모델: {model}")
     t0 = time.perf_counter()
     ensure_schema(driver, MODELS[model].dim, database)
+    deleted = delete_gone_chunks(con, driver, strategy, rcept_nos, database) if rcept_nos else 0
+    if deleted:
+        log(f"DuckDB에서 사라진 조각 노드 {deleted:,}개 지움")
     docs = document_rows(con, strategy, rcept_nos)
     driver.execute_query(DOCUMENT_MERGE, rows=docs, database_=database)
     have, missing = pending_count(con, model, strategy)
@@ -193,7 +218,8 @@ def build(con: duckdb.DuckDBPyConnection, driver, model: str = DEFAULT_MODEL, st
         done += len(rows)
         if done % (batch * 10) == 0 or done == have:
             log(f"  {done:,}/{have:,}  {time.perf_counter() - t0:,.0f}초")
-    return {"documents": len(docs), "chunks": done, "skipped_no_embedding": missing, "seconds": round(time.perf_counter() - t0, 1)}
+    return {"documents": len(docs), "chunks": done, "skipped_no_embedding": missing, "deleted": deleted,
+            "seconds": round(time.perf_counter() - t0, 1)}
 
 
 NEO4J_CHUNKS_PER_DOCUMENT = """
