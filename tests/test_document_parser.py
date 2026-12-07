@@ -439,6 +439,27 @@ class NoteParagraphHeadingTest(unittest.TestCase):
                          ["가. 회계기준의 적용회사와 회사의 종속기업의 연결재무제표는 K-IFRS에 따라 작성되었습니다.",
                           "1) 연결실체가 채택한 제ㆍ개정 기준서 및 해석서", "7. 번호가 멀리 뛴 문단은 본문이다 연결실체는 그렇게 본다."])
 
+    def test_short_heading_with_fused_sentence_is_split_but_short_titles_stay(self):
+        # 노트북 실측 2026-12-07 (케이비캐피탈 첨부·본문 주석 175개 보고서 2,924절): 굵은 소제목 뒤에 첫 문장이 같은 <P>에 있고
+        # 전체가 40자 이내 → 전에는 통째로 제목이 되고 문장은 글에서 사라졐다. 문장으로 끝나면 표식에서 나눈다
+        xml = """<?xml version="1.0" encoding="utf-8"?><DOCUMENT><BODY>
+<SECTION-1><TITLE ATOC="Y">5. 재무제표 주석</TITLE>
+<P><SPAN USERMARK="B">1. 일반사항</SPAN></P>
+<P>회사는 1989년에 설립되었습니다.</P>
+<P><SPAN USERMARK="B">2. 종속기업 (이하 '연결회사')</SPAN></P>
+<P><SPAN USERMARK="B">3. 사채</SPAN> (1) 당기말과 전기말 현재 사채의 종류별 내역은 다음과 같습니다.</P>
+<P><SPAN USERMARK="B">4. 차입부채</SPAN>당기말 및 전기말 현재 차입부채의 내용은 다음과 같습니다.</P>
+<P><SPAN USERMARK="B">5. 중요한 회계정책</SPAN>다음은 재무제표 작성에 적용된 중요한 회계정책입니다. 회사는 기준서를 따릅니다.</P>
+</SECTION-1></BODY></DOCUMENT>"""
+        parsed = parse_document_xml("x.xml", xml.encode("utf-8"))
+        notes = [s for s in parsed.sections if s.note_no is not None]
+        self.assertEqual([s.title for s in notes], ["1. 일반사항", "2. 종속기업 (이하 '연결회사')", "3. 사채", "4. 차입부채", "5. 중요한 회계정책"])
+        self.assertEqual(notes[0].paragraphs, ["회사는 1989년에 설립되었습니다."])
+        self.assertEqual(notes[1].paragraphs, [])                                   # 표식("이하 ")이 있어도 문장이 아니면 제목 그대로
+        self.assertEqual(notes[2].paragraphs, ["(1) 당기말과 전기말 현재 사채의 종류별 내역은 다음과 같습니다."])
+        self.assertEqual(notes[3].paragraphs, ["당기말 및 전기말 현재 차입부채의 내용은 다음과 같습니다."])
+        self.assertEqual(notes[4].paragraphs, ["다음은 재무제표 작성에 적용된 중요한 회계정책입니다. 회사는 기준서를 따릅니다."])  # 40자 초과 → fused, "다음은 " 표식
+
     def test_rule_only_applies_under_note_sections(self):
         self.assertEqual(self.by_title["I. 회사의 개요"].paragraphs,
                          ["1. 회사의 개요 : 본문 절에서는 소제목 규칙을 쓰지 않는다.", "2. 회사의 연혁 :"])

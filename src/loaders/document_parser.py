@@ -70,9 +70,14 @@ DATE_BEFORE_RE = re.compile(r"\d\s*\.?\s*$")  # 번호 바로 앞이 이런 모�
 # 제목 끝은 본문이 시작되는 표식으로 어림한다: 구조 기호가 먼저("(1)", "가.", "1)", "2-1"), 없으면 본문 첫 낱말, 그것도 없으면 30자
 NOTE_FUSED_RE = re.compile(r"^(\d{1,2})\s*\.\s*([^\d\s:：].*)$", re.S)
 BODY_STRUCTURE_RE = re.compile(r"\(1\)|(?<!\d)1\)|가\.|\d-\d")
-BODY_WORD_RE = re.compile(r"지배기업인|당사는|당사의|당사와|당행은|당행의|회사는|연결실체는|연결실체의|연결회사는|연결회사의|주식회사|당기말|당기 및|당기와|"
-                          r"보고기간종료일|보고기간 말|다음과 같|이하 ")
+BODY_WORD_RE = re.compile(r"지배기업인|지배회사인|당사는|당사의|당사와|당행은|당행의|회사는|연결실체는|연결실체의|연결회사는|연결회사의|주식회사|당기말|당기 및|당기와|"
+                          r"보고기간종료일|보고기간 말|다음과 같|다음은 |이하 ")
 FUSED_TITLE_MAX = 30
+# 짧은 소제목(40자 이내)도 본문 첫 문장이 붙어 있을 수 있다 — 노트북 실측 2026-12-07: 175개 보고서 2,924절, 대부분 본문 주석.
+# `<P><SPAN USERMARK="B">17. 차입부채</SPAN>당기말 및 전기말 현재 차입부채의 내용은 다음과 같습니다.</P>`처럼 굵은 소제목 뒤에
+# 문장이 같은 문단에 있고 전체가 40자 이내여서 SHORT 규칙이 통째로 제목으로 삼았다(문장은 글에서 사라짐). 표식 뒤가 문장으로
+# 끝나면(마침표·"다") 거기서 나눈다. "3. 종속기업 (이하 '연결회사')"처럼 표식이 있어도 문장이 아니면 제목 그대로
+SENTENCE_END_RE = re.compile(r"[.。다]\s*$")
 NOTE_HEADING_GAP = 3  # 앞 소제목 번호와의 허용 간격 (SPAN에 든 소제목을 놓쳐도 다음 것부터 이어 간다)
 
 
@@ -354,7 +359,11 @@ class _Walker:
 
         m = NOTE_HEADING_SHORT_RE.match(text)
         if m and next_number(m):
-            return "", int(m.group(1)), f"{m.group(1)}. {m.group(2).strip()}", ""
+            body = m.group(2)
+            cut = fused_cut(body)
+            if cut is not None and SENTENCE_END_RE.search(body[cut:]):   # 짧아도 문장이 붙어 있으면 나눈다 (2026-12-07)
+                return "", int(m.group(1)), f"{m.group(1)}. {body[:cut].strip()}", body[cut:].strip()
+            return "", int(m.group(1)), f"{m.group(1)}. {body.strip()}", ""
         for m in NOTE_HEADING_COLON_RE.finditer(text):
             if not next_number(m) or DATE_BEFORE_RE.search(text[:m.start()]):
                 continue
@@ -422,15 +431,19 @@ class _Walker:
                 self.walk(child, caption, unit)
 
 
-def split_fused_heading(body: str) -> tuple[str, str]:
-    """콜론 없이 본문이 바로 붙은 소제목에서 (제목, 본문)을 어림한다. 표식은 제목 2자 뒤부터 FUSED_TITLE_MAX*2자 안에서 찾는다."""
+def fused_cut(body: str) -> int | None:
+    """제목에 본문이 붙어 있을 때 본문이 시작되는 자리. 표식(구조 기호 → 본문 첫 낱말)을 제목 2자 뒤부터 FUSED_TITLE_MAX*2자 안에서 찾고, 없으면 None."""
     window = body[: FUSED_TITLE_MAX * 2]
-    cut = None
     for pattern in (BODY_STRUCTURE_RE, BODY_WORD_RE):
         m = pattern.search(window, 2)
         if m:
-            cut = m.start()
-            break
+            return m.start()
+    return None
+
+
+def split_fused_heading(body: str) -> tuple[str, str]:
+    """콜론 없이 본문이 바로 붙은 소제목에서 (제목, 본문)을 어림한다. 표식이 없으면 FUSED_TITLE_MAX자에서 자른다."""
+    cut = fused_cut(body)
     if cut is None:
         cut = min(FUSED_TITLE_MAX, len(body))
     return body[:cut].strip(), body[cut:].strip()

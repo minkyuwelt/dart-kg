@@ -15,6 +15,11 @@ CLI (노트북, API 호출 없음, GPU 사용):
     python -m src.rag.embedding build --model bge-m3 --strategy section_path --batch 16       # 배치 크기 (기본 8)
     python -m src.rag.embedding build --model kure-v3 --strategy section_path --fp16 --rebuild # 지우고 전부 다시 (프롬프트 등 코드가 바뀐 뒤)
     python -m src.rag.embedding stats                                                # 모델·전략별 임베딩 수
+    python -m src.rag.embedding prune                                                # chunk에 더는 없는 chunk_id의 벡터 삭제 (조각을 다시 자른 뒤)
+
+build는 모델에 넣기 전에 "글이 같은 벡터"를 먼저 복사한다 (2026-12-07): chunk_id는 파일 안 순번(seq)을 품고 있어 파서·청커가
+조각 하나를 더 만들면 그 뒤 조각의 chunk_id가 전부 바뀌는데, 글(embed_text 해시)이 같으면 벡터도 같다. 같은 모델·같은 해시의 벡터가
+어느 chunk_id에든 있으면 복사하고, 정말 글이 바뀐 조각만 계산한다. 12-04에 주석 파서를 고치고 23만 개를 3시간 다시 임베딩한 뒤 넣은 규칙.
 """
 
 from __future__ import annotations
@@ -103,11 +108,58 @@ def pending_chunks(con: duckdb.DuckDBPyConnection, model_name: str, strategy: st
     return con.execute(sql, params).fetchall()
 
 
+def reuse_embeddings(con: duckdb.DuckDBPyConnection, model_name: str, strategy: str) -> int:
+    """벡터가 없거나 해시가 바뀐 조각 중, 같은 모델·같은 해시의 벡터가 (다른 chunk_id로라도) 이미 있으면 복사해 넣는다. 넣은 수를 돌려준다.
+
+    조각 순번이 밀려 chunk_id만 바뀐 경우(파서·청커 수정 뒤 전체 재청킹)에 글이 같은 조각을 다시 계산하지 않기 위한 것.
+    옛 chunk_id의 행은 여기서 지우지 않는다(복사 원본이므로) → 끝난 뒤 prune_embeddings.
+    """
+    con.begin()
+    try:
+        # 0) 복사 원본을 먼저 떠 둔다 (해시 → 벡터). 1)에서 지우는 행이 다른 조각의 원본일 수 있다 (순번이 한 칸씩 밀리면 늘 그렇다)
+        con.execute("CREATE OR REPLACE TEMP TABLE _reuse_src AS "
+                    "SELECT text_hash, first(dim) AS dim, first(vector) AS vector FROM chunk_embedding WHERE model_name = ? GROUP BY text_hash",
+                    [model_name])
+        # 1) 해시가 바뀐 내 행은 지운다 (복사 원본이 있는 것만 — 없는 것은 embed_chunks가 다시 계산하며 지운다)
+        con.execute(
+            """DELETE FROM chunk_embedding mine WHERE mine.model_name = ? AND EXISTS (
+                   SELECT 1 FROM chunk c JOIN _reuse_src s USING (text_hash)
+                   WHERE c.chunk_id = mine.chunk_id AND c.strategy = ? AND c.text_hash <> mine.text_hash)""",
+            [model_name, strategy])
+        # 2) 벡터가 없는 조각에 같은 해시의 벡터를 복사
+        n = con.execute(
+            """INSERT INTO chunk_embedding
+               SELECT c.chunk_id, ?, c.text_hash, s.dim, s.vector, now()
+               FROM chunk c JOIN _reuse_src s USING (text_hash)
+               WHERE c.strategy = ? AND NOT EXISTS (SELECT 1 FROM chunk_embedding e WHERE e.chunk_id = c.chunk_id AND e.model_name = ?)""",
+            [model_name, strategy, model_name]).fetchone()[0]
+        con.execute("DROP TABLE _reuse_src")
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    return int(n or 0)
+
+
+def prune_embeddings(con: duckdb.DuckDBPyConnection, model_name: str | None = None) -> int:
+    """chunk 테이블에 더는 없는 chunk_id의 벡터를 지운다 (조각을 다시 자른 뒤 남는 옛 순번의 행). 지운 수를 돌려준다."""
+    sql = "DELETE FROM chunk_embedding WHERE chunk_id NOT IN (SELECT chunk_id FROM chunk)"
+    params: list = []
+    if model_name:
+        sql += " AND model_name = ?"
+        params.append(model_name)
+    return int(con.execute(sql, params).fetchone()[0] or 0)
+
+
 def embed_chunks(con: duckdb.DuckDBPyConnection, embedder: Embedder, strategy: str, batch_size: int = 8,
                  limit: int | None = None, log=print) -> dict:
-    """전략의 조각을 임베딩해 chunk_embedding에 넣는다. 돌려주는 값: {"pending", "embedded", "seconds", "per_1000"}."""
+    """전략의 조각을 임베딩해 chunk_embedding에 넣는다. 먼저 글이 같은 벡터를 복사하고(reuse_embeddings), 남은 것만 계산한다.
+    돌려주는 값: {"reused", "pending", "embedded", "seconds", "per_1000"}."""
+    reused = reuse_embeddings(con, embedder.name, strategy)
+    if reused:
+        log(f"  글이 같은 벡터 복사 {reused:,}개 (chunk_id만 바뀐 조각)")
     todo = pending_chunks(con, embedder.name, strategy, limit)
-    stats = {"model": embedder.name, "strategy": strategy, "pending": len(todo), "embedded": 0, "seconds": 0.0, "per_1000": None}
+    stats = {"model": embedder.name, "strategy": strategy, "reused": reused, "pending": len(todo), "embedded": 0, "seconds": 0.0, "per_1000": None}
     if not todo:
         return stats
     t0 = time.perf_counter()
@@ -156,7 +208,15 @@ def main(argv=None) -> int:
     b.add_argument("--fp16", action="store_true", help="16비트로 계산 (GPU에서 약 2배 빠름)")
     b.add_argument("--rebuild", action="store_true", help="이 모델의 임베딩을 지우고 전부 다시 (코드·프롬프트가 바뀌어 벡터가 달라질 때. 해시는 글만 보므로 자동으로 다시 하지 않는다)")
     sub.add_parser("stats")
+    pr = sub.add_parser("prune", help="chunk에 더는 없는 chunk_id의 벡터 삭제")
+    pr.add_argument("--model", help="이 모델만 (기본 전부)")
     args = ap.parse_args(argv)
+
+    if args.cmd == "prune":
+        with connect() as con:
+            n = prune_embeddings(con, args.model)
+        print(f"지운 벡터 {n:,}개 (chunk에 없는 chunk_id)")
+        return 0
 
     if args.cmd == "build":
         embedder = LocalEmbedder(args.model, args.device, fp16=args.fp16)
